@@ -1,0 +1,291 @@
+<h1 align="center">dsh-live-orchestrator</h1>
+
+<p align="center">
+  将 <strong>Antigravity</strong>、<strong>Codex</strong> 或任意标准 <code>stdio</code> MCP 客户端变成 <a href="https://github.com/deepseek-ai/deepseek-harness"><strong>DeepSeek Harness (DSH)</strong></a> 桌面端的实时编排大脑 ——<br />
+  内置工作区自动归属、同会话原地续写、目录写锁与只读并发、后台静默等待与设置页热生效控制面板。
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> &nbsp;·&nbsp;
+  <strong>简体中文</strong>
+</p>
+
+<p align="center">
+  <a href="https://nodejs.org/"><img src="assets/badges/node.svg" height="20" alt="Node.js >= 22" /></a>
+  <img src="assets/badges/dsh.svg" height="20" alt="DSH >= 0.2.2-rc.2" />
+  <img src="assets/badges/mcp.svg" height="20" alt="MCP stdio" />
+  <a href="LICENSE"><img src="assets/badges/license.svg" height="20" alt="License: MIT" /></a>
+</p>
+
+<p align="center">
+  <a href="#快速上手">快速上手</a> &nbsp;·&nbsp;
+  <a href="#核心能力">核心能力</a> &nbsp;·&nbsp;
+  <a href="#架构总览">架构总览</a> &nbsp;·&nbsp;
+  <a href="#实战工作流">实战工作流</a> &nbsp;·&nbsp;
+  <a href="#参考手册">参考手册</a> &nbsp;·&nbsp;
+  <a href="#常见问题">常见问题</a>
+</p>
+
+---
+
+> **一句话总结**：让 Antigravity、Codex 等外部主模型当「编排大脑」，把写代码、搜仓库、查环境等重活实时外包给本机 DeepSeek Harness（DSH）桌面端执行——精准归属项目工作区、实时可见、随时人工接管续写。
+
+## 快速上手
+
+### 1. 安装插件到 DeepSeek Harness
+
+在 **DSH 插件市场（`dsh-market`）** 中搜索 **`dsh-live-orchestrator`** 点击安装，或执行命令行：
+
+```bash
+# 从 npm / DSH 插件市场安装（兼容 Desktop 与 Web profile）
+dsh plugin --profile desktop add dsh-live-orchestrator
+# 若使用 DSH Web 端：
+dsh plugin --profile web add dsh-live-orchestrator
+
+# 或直接从 GitHub 仓库安装
+dsh plugin --profile desktop add github:dawnStamp/dsh-live-orchestrator
+```
+
+重启一次 DSH 桌面端即可生效——插件内嵌的 [`cordis.patch.yml`](cordis.patch.yml) 会自动完成挂载，无需手动编辑 profile 配置。
+
+### 2. 一键接入编排端
+
+打开 DSH 桌面端 **「设置 → 协同编排」**：
+
+1. 在顶部 **「编排端一键接入」** 卡片中，点击 **Antigravity** 或 **Codex** 右侧的 **「一键接入」**，自动写入 `dsh-executor` MCP 配置并安装 `dsh-live-orchestrator` 编排技能。
+2. 重启对应的 Antigravity / Codex 客户端并**新开一个会话**。
+3. 在新会话中让主模型调用 `dsh_status`，看到 `DSH 桌面端实时桥状态: 在线` 及工作区与模型列表即可开始使用。
+
+也可以通过命令行一键完成接入：
+
+```bash
+npx dsh-live-orchestrator install all          # 一键接入 Antigravity 与 Codex
+npx dsh-live-orchestrator install antigravity  # 仅接入 Antigravity
+npx dsh-live-orchestrator install codex        # 仅接入 Codex
+```
+
+<details>
+<summary>备选：源码开发构建与自定义 MCP 客户端接入</summary>
+
+**本地源码开发构建：**
+
+```bash
+git clone https://github.com/dawnStamp/dsh-live-orchestrator.git dsh-live-orchestrator
+cd dsh-live-orchestrator
+npm install
+npm run build
+dsh plugin --profile desktop add link:/path/to/dsh-live-orchestrator
+```
+
+**其他标准 `stdio` MCP 客户端：**
+
+设置页「编排端一键接入」底部会展示本机 `mcp-server/server.mjs` 的绝对路径，按如下模板注册到客户端 MCP 配置即可（端口通过 `$DSH_HOME/.live-bridge-runtime.json` 自动发现，无需写死，兼容 DSH Desktop 与 Web 双端；可通过 `DSH_ORCHESTRATOR_HOST` 区分会话标题来源标识）：
+
+```json
+"dsh-executor": {
+  "command": "node",
+  "args": ["<path-to-package>/mcp-server/server.mjs"],
+  "env": {
+    "DSH_ORCHESTRATOR_HOST": "CustomHost",
+    "DSH_EXECUTOR_HOST_TIMEOUT_MS": "620000"
+  },
+  "timeoutMs": 620000
+}
+```
+
+</details>
+
+---
+
+## 核心能力
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>原生工作区归属与实时接管</strong><br />
+      直接调用 DSH 原生 <code>sessionController</code> 与 <code>workspaceRegistry</code>。任务派发后立即出现在 DSH 桌面端对应项目工作区顶部，主模型额度不足或需人工干预时可随时切到 DSH 无缝续写。
+    </td>
+    <td width="50%" valign="top">
+      <strong>同会话原地续写与双向溯源</strong><br />
+      传入 <code>sourceConversationId</code> 后自动将标题规范化为 <code>&lt;任务标题&gt; &lt;来源标识&gt;:&lt;会话ID&gt;</code>，并在同目录下自动复用最近空闲 DSH 会话保留上下文，避免多轮重复读库。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>目录写锁与只读并发</strong><br />
+      <code>write</code> 模式按工作区目录强制互斥写锁（冲突返回 HTTP 409 并提示占用会话），防止多任务改写冲突；只读排查任务传入 <code>accessMode: "read-only"</code> 即可同目录并发执行。
+    </td>
+    <td width="50%" valign="top">
+      <strong>后台零轮询等待（<code>wait.mjs</code>）</strong><br />
+      长任务使用 <code>wait: false</code> 派发后立即拿到 <code>sessionId</code> 与 <code>WAIT_SCRIPT</code> 路径，由本地 <code>mcp-server/wait.mjs</code> 每 30 秒静默长轮询直至结算唤醒，等待期间零主模型额度消耗。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>卡死熔断与超长报告落盘</strong><br />
+      持续监控会话活跃度，超出阈值无新事件推进时返回 <code>STATUS: STALLED</code> 提示排查而不强杀 DSH 会话；超长报告自动落盘至 <code>$DSH_HOME/live-bridge-reports/</code> 并回传首尾预览与路径。
+    </td>
+    <td width="50%" valign="top">
+      <strong>设置页热生效与本机安全鉴权</strong><br />
+      在 DSH「设置 → 协同编排」可视配置默认模型、推理强度、Agent 预设、复用策略、超时与报告目录，保存即热生效。强制仅绑定 <code>127.0.0.1</code> 并校验随机令牌，运行时零第三方依赖。
+    </td>
+  </tr>
+</table>
+
+---
+
+## 架构总览
+
+```text
+[外部编排端（Antigravity / Codex / 任意 stdio MCP 客户端）]
+        │  标准本地 stdio MCP（dsh-executor）
+        ▼
+[mcp-server/server.mjs]（零依赖 Node.js ESM）
+        │  HTTP 127.0.0.1:24810（Bearer 本机随机令牌鉴权）
+        ▼
+[lib/index.js]（DSH 桌面端内嵌 Cordis 插件）
+        ├── workspaceRegistry.resolveByPath(cwd)  → 匹配并归入对应 DSH 工作区
+        ├── sessionController.create / prompt     → 实时创建并推流到 DSH 侧边栏
+        ├── agent.model.select(...)               → 支持按次切换模型而不改桌面默认
+        └── webServer + connection                → DSH 设置页同源接口 /api/dsh-live-bridge/*
+```
+
+### 包结构说明
+
+| 路径 | 职责 |
+| --- | --- |
+| [`lib/`](lib/index.js) · [`src/`](src/client/SettingsSection.tsx) | DSH 本机实时桥服务、宿主一键接入模块与设置页热生效控制面板 |
+| [`mcp-server/`](mcp-server/README.md) | 零依赖 Node.js `stdio` MCP Server（`server.mjs`）与后台静默等待脚本（`wait.mjs`） |
+| [`skill/dsh-live-orchestrator/`](skill/dsh-live-orchestrator/SKILL.md) | 四阶段编排技能（边界确认 → 派单 → `NEED_INPUT` 续聊 → 审 Diff 收口） |
+| [`bin/cli.mjs`](bin/cli.mjs) | 命令行入口（支持 `status` / `install` / `uninstall` / `mcp`） |
+| [`cordis.patch.yml`](cordis.patch.yml) | DSH 自动挂载声明，随包安装即刻启用 |
+
+---
+
+## 实战工作流
+
+### 1. 多轮编码外包与原地续聊
+
+由主模型把控方案与验收边界，具体多文件编写与后续微调交由同一 DSH 会话原地续写：
+
+```jsonc
+// 第 1 轮 — dsh_run：携带项目 cwd 与 sourceConversationId 派发任务
+{
+  "task": "为登录表单补充字段校验逻辑，并汇总变更文件清单。",
+  "cwd": "/path/to/your-project",
+  "sourceConversationId": "<conversation-id>",
+  "title": "补充登录表单校验"
+}
+
+// 第 2 轮 — dsh_resume：回答 NEED_INPUT 疑问或按 Diff 意见定点修正
+{
+  "sessionId": "<session-id>",
+  "message": "HTTP 422 响应体需要一并返回字段级错误码。"
+}
+```
+
+### 2. 同目录并发只读审计
+
+仅做代码梳理、安全审查或环境只读排查时，使用 `read-only` 模式并发执行且不占写锁：
+
+```jsonc
+{
+  "task": "排查 src/auth 下令牌刷新的边界条件，禁止修改任何文件。",
+  "cwd": "/path/to/your-project",
+  "accessMode": "read-only",
+  "wait": true
+}
+```
+
+### 3. 长任务非阻塞派发与零额度等待
+
+针对多文件重构等耗时任务，避免 MCP 同步调用超时或轮询消耗主模型额度：
+
+```jsonc
+// 1. 传 wait: false 立即拿回 SESSION_ID 与 WAIT_SCRIPT 路径
+{
+  "task": "按新错误码规范重构各模块的服务层异常处理。",
+  "cwd": "/path/to/your-project",
+  "wait": false
+}
+```
+
+```bash
+# 2. 在后台运行返回的 WAIT_SCRIPT，任务结算或卡死时自动输出汇报并退出
+node "<WAIT_SCRIPT>" "<sessionId>"
+```
+
+---
+
+## 参考手册
+
+### 4 个 MCP 工具一览
+
+| 工具名 | 必填参数 | 可选参数 | 说明 |
+| --- | --- | --- | --- |
+| `dsh_status` | *无* | `sessionId`, `sourceConversationId`, `waitMs` | 不传 `sessionId` 时返回桥接状态、热生效配置、写锁、DSH 已配 MCP、关联历史会话、工作区与模型列表；传 `sessionId` 时查询任务实时进度或结果（`waitMs` 支持 `0–60000` 长轮询）。 |
+| `dsh_run` | `task`, `cwd` | `sourceConversationId`, `sourceHost`, `title`, `forceNewSession`, `accessMode`, `agentPreset`, `provider`, `model`, `reasoningEffort`, `wait`, `stallTimeoutSec`, `inlineSummaryLimit`, `autoCreateWorkspace`, `enforceProtocol`, `timeoutMs` | 派发编码或只读排查任务到 DSH，自动归入匹配工作区，并默认复用同 `sourceConversationId + cwd` 下最近的空闲会话（传 `forceNewSession: true` 强开新会话）。 |
+| `dsh_resume` | `sessionId`, `message` | `cwd`, `accessMode`, `provider`, `model`, `reasoningEffort`, `wait`, `stallTimeoutSec`, `inlineSummaryLimit`, `timeoutMs` | 沿用已有 DSH `sessionId` 原地续聊，用于多轮继续处理、回答 `NEED_INPUT` 疑问或按 Diff 微调。 |
+| `dsh_cancel` | `sessionId` | *无* | 取消 DSH 桌面端中运行中的指定会话轮次并释放目录写锁。 |
+
+### 后台等待脚本（`mcp-server/wait.mjs`）
+
+```bash
+node "<path-to-package>/mcp-server/wait.mjs" "<sessionId>" [maxMinutes]
+```
+
+以 `GET /status?waitMs=30000` 长轮询等待任务进入 `DONE`、`NEED_INPUT`、`STALLED` 或 `ERROR`（最长等待 `maxMinutes`，默认 `30`、上限 `180`）。退出码：`0` 任务已结算或达到脚本等待上限（不会中止 DSH 会话），`1` 执行出错或无法连接桥接服务，`2` 参数缺失。
+
+<details>
+<summary><strong>设置页配置项（<code>live-bridge-config.json</code>）与环境变量</strong></summary>
+
+#### 配置生效优先级
+
+`单次 MCP 显式传参` > `设置页持久化配置（$DSH_HOME/live-bridge-config.json）` > `cordis.patch.yml` > `内置默认值`
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `defaultProvider` / `defaultModel` | `null` | 新建外包会话默认模型渠道与模型 ID（`null` 跟随 DSH 桌面端默认） |
+| `defaultReasoningEffort` | `null` | 默认推理强度（`off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`） |
+| `defaultAgentPreset` | `standard` | 默认 Agent 预设 |
+| `autoReuseSession` | `true` | 同一来源会话在同目录下是否自动复用最近空闲会话 |
+| `reuseMaxIdleMinutes` | `0` | 会话自动复用的空闲有效期（分钟，`0` 表示不限） |
+| `autoCreateWorkspace` | `false` | `cwd` 未匹配到 DSH 工作区时是否自动创建 |
+| `defaultSourceHost` | `Antigravity` | 会话标题中的默认来源标识（不能含冒号或空白） |
+| `defaultTimeoutSec` | `600` | 同步等待超时上限（`30–3600` 秒） |
+| `defaultStallTimeoutSec` | `120` | 无新事件推进的卡死判定阈值（`0–3600` 秒，`0` 为关闭） |
+| `inlineSummaryLimit` | `8000` | 内联摘要最大字符数（`1000–200000`），超出自动落盘 |
+| `defaultAccessMode` | `write` | `write`（同目录独占写锁）或 `read-only`（同目录并发只读） |
+| `reportDir` | `""` | 自定义超长报告保存目录（留空使用 `$DSH_HOME/live-bridge-reports`） |
+| `reportFileNameTemplate` | `{sessionId}-{timestamp}.md` | 报告文件名模板（支持 `{sessionId}`、`{timestamp}`、`{date}`、`{title}`） |
+| `reportGroupByWorkspace` | `true` | 是否按工作区名称分子目录存放报告 |
+| `maxReportFiles` | `100` | 报告目录最多保留文件数（`10–2000`） |
+| `maxConvMapEntries` | `200` | 会话复用映射最多保留条数（`20–2000`） |
+
+#### 环境变量
+
+- `DSH_LIVE_BRIDGE_URL` — 可选显式覆盖实时桥地址（留空时自动读取 `$DSH_HOME/.live-bridge-runtime.json` 发现实际监听端口，冲突时自动漂移空闲端口，默认回退 `http://127.0.0.1:24810`）。
+- `DSH_HOME` — 覆盖 DSH 配置根目录（默认 `~/.dsh`），同时影响令牌、配置与默认报告目录。
+- `DSH_ORCHESTRATOR_HOST` — 会话标题中的来源标识覆盖（优先级低于 `dsh_run.sourceHost`）。
+- `DSH_EXECUTOR_HOST_TIMEOUT_MS` — 声明宿主外层超时天花板（默认 `620000`），用于触发 `TIMEOUT_WARNING` 提醒。
+
+</details>
+
+---
+
+## 常见问题
+
+| 现象 | 排查与处理 |
+| --- | --- |
+| 报错「无法连接到本机 DSH 桌面端实时桥 (`127.0.0.1:24810`)」 | 确认 DSH 桌面端已启动且已启用 `dsh-live-orchestrator` 插件，再用 `dsh_status` 验活。 |
+| 点击「一键接入」后编排端仍看不到 `dsh-executor` 工具 | 重启对应的 Antigravity / Codex 客户端并**新开一个会话**即可加载新 MCP 与技能。 |
+| DSH 设置页看不到「协同编排」 | 确认安装插件后已重启一次 DSH 桌面端。 |
+| 会话进入 DSH「未分组」 | 确认传入的 `cwd` 已在 DSH 添加工作区，或在设置页开启「自动创建工作区」。 |
+| 长任务提示宿主超时 | 在设置页调大同步等待上限后重新点一次「一键接入」同步超时配置，或改用 `wait: false` + `wait.mjs`。 |
+| 命令行手动验证 MCP Server | 执行 `echo '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' \| node <path-to-package>/mcp-server/server.mjs`。 |
+
+---
+
+## License
+
+基于 [MIT License](LICENSE) 开源。

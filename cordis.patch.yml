@@ -1,0 +1,7 @@
+# dsh-live-orchestrator bundle patch：通过 DSH 插件市场或 dsh plugin add 安装后自动挂载，无需手动编辑配置。
+- insert:
+    - id: dsh-live-orchestrator
+      name: dsh-live-orchestrator
+      config:
+        port: 24810
+        defaultAgentPreset: standard

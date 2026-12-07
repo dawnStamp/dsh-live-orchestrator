@@ -1,0 +1,67 @@
+# dsh-executor MCP Server
+
+面向外部编排客户端（以 Antigravity 桌面端 / IDE / `agy` CLI 与 Codex 为主，兼容其他标准本地 `stdio` MCP 客户端）的轻量本地 `stdio` MCP Server（纯 Node.js ESM，零外部依赖），通过本机 `http://127.0.0.1:24810` 与 DSH 桌面端的 `dsh-live-orchestrator` 插件联动。
+
+> 推荐使用 DSH 设置页「协同编排 → 编排端一键接入」或命令行 `npx dsh-live-orchestrator install all` 自动完成注册，无需手写下方配置。
+
+## 文件说明
+
+- `server.mjs`：MCP Server 主入口（JSON-RPC 2.0 over stdio）。
+- `wait.mjs`：长任务后台静默等待脚本，配合 `dsh_run(..., wait: false)` 或 `dsh_resume(..., wait: false)` 使用，在本地进程内以 30 秒长轮询等待结果并退出。
+
+## 暴露工具
+
+- `dsh_status`：
+  - 不传 `sessionId`：探测实时桥健康状态，返回桥接与 DSH 版本、`WAIT_SCRIPT` 路径、当前生效的设置页配置、活跃目录写锁、DSH 已配置 MCP 清单、可用模型与已注册工作区，以及可选 `sourceConversationId` 关联的历史 DSH 会话。
+  - 传入 `sessionId`：查询异步任务的实时进度、`STALLED` 状态或最终完成报告（支持 `waitMs` 0~60000ms 长轮询）。
+- `dsh_run`：向 DSH 桌面端派发开发、修改或只读排查任务，按 `<任务标题> <来源标识>:<sourceConversationId>` 命名并归入 `cwd` 对应工作区；默认在同 `sourceConversationId + cwd` 下自动复用最近空闲会话（传 `forceNewSession: true` 强开新会话）；支持 `accessMode`（`write` / `read-only`）、`agentPreset`、`provider` / `model`、`reasoningEffort`、`wait`、`stallTimeoutSec`、`inlineSummaryLimit`、`autoCreateWorkspace` 等参数。
+- `dsh_resume`：沿用已有 `sessionId` 原地续聊，用于继续跟进同一任务、回答 `NEED_INPUT` 疑问或按 Diff 意见修正。
+- `dsh_cancel`：取消 DSH 桌面端中运行中的指定会话轮次并释放写锁。
+
+## 同步超时与宿主提醒
+
+同步调用（`wait !== false`）且未显式传入 `timeoutMs` 时，客户端按以下优先级解析同步等待上限：
+
+1. 读取桥端 `GET /health` 的 `config.defaultTimeoutSec`；
+2. 失败时回退读取本地 `~/.dsh/live-bridge-config.json` 中的 `defaultTimeoutSec`；
+3. 均不可用时回退 `600` 秒。
+
+客户端随后按 `effectiveTimeoutSec * 1000 + 20_000`（上限 `3_630_000`）规划 HTTP 等待超时，不按宿主基线截断请求。可通过环境变量 `DSH_EXECUTOR_HOST_TIMEOUT_MS` 声明宿主外层 `timeoutMs` 天花板（未声明时默认以 `620000` 作为参考基线）；当所需同步超时超过天花板时，`dsh_status` 与同步调用结果末尾会附带 `TIMEOUT_WARNING` 提示调大宿主超时或改用异步等待模式。
+
+## 后台等待脚本（`wait.mjs`）
+
+当 `dsh_run` 或 `dsh_resume` 以 `wait: false` 派发时，响应会包含 `SESSION_ID` 与 `WAIT_SCRIPT` 绝对路径。在后台运行：
+
+```bash
+node "<WAIT_SCRIPT>" "<sessionId>" [maxMinutes]
+```
+
+脚本每 30 秒长轮询一次 `GET /status`（等待期间不占用主模型额度）；任务完成、需要输入（`NEED_INPUT`）或触发卡死检测（`STALLED`）时打印精简汇报并退出。
+
+## 环境变量与 MCP 注册示例
+
+| 变量名 | 默认值 | 说明 |
+| --- | --- | --- |
+| `DSH_LIVE_BRIDGE_URL` | 自动发现（回退 `http://127.0.0.1:24810`） | 可选显式覆盖实时桥地址；留空时自动读取 `$DSH_HOME/.live-bridge-runtime.json` 发现实际监听端口 |
+| `DSH_HOME` | `~/.dsh` | DSH 配置根目录（用于读取鉴权令牌 `.live-bridge-token`、运行时端口发现与配置回退） |
+| `DSH_LIVE_BRIDGE_TOKEN_FILE` | `$DSH_HOME/.live-bridge-token` | 显式覆盖令牌文件路径 |
+| `DSH_LIVE_BRIDGE_RUNTIME_FILE` | `$DSH_HOME/.live-bridge-runtime.json` | 显式覆盖运行时端口发现文件路径 |
+| `DSH_LIVE_BRIDGE_CONFIG_FILE` | `$DSH_HOME/live-bridge-config.json` | 显式覆盖本地配置回退文件路径 |
+| `DSH_ORCHESTRATOR_HOST` | `Antigravity` | 会话标题中的来源标识（低于 `sourceHost` 参数优先级） |
+| `DSH_EXECUTOR_HOST_TIMEOUT_MS` | `620000` | 宿主 `mcp_config.json` 的外层 `timeoutMs` 参考值 |
+
+在 `~/.gemini/config/mcp_config.json` 中注册示例：
+
+```json
+"dsh-executor": {
+  "command": "node",
+  "args": [
+    "<path-to-repo>/mcp-server/server.mjs"
+  ],
+  "env": {
+    "DSH_ORCHESTRATOR_HOST": "Antigravity",
+    "DSH_EXECUTOR_HOST_TIMEOUT_MS": "620000"
+  },
+  "timeoutMs": 620000
+}
+```

@@ -1,0 +1,99 @@
+{
+  "name": "dsh-live-orchestrator",
+  "version": "1.0.0",
+  "description": "Orchestrate local DeepSeek Harness (DSH) Desktop as a live worker from Antigravity, Codex, or any MCP host. · 让 Antigravity、Codex 等外部编排端实时调度本机 DSH 桌面端干活：精准归属工作区、实时可见、随时接管。",
+  "icon": "./assets/icon.svg",
+  "author": "dawnStamp",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dawnStamp/dsh-live-orchestrator.git"
+  },
+  "homepage": "https://github.com/dawnStamp/dsh-live-orchestrator#readme",
+  "bugs": {
+    "url": "https://github.com/dawnStamp/dsh-live-orchestrator/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek",
+    "deepseek-harness",
+    "orchestrator",
+    "antigravity",
+    "codex",
+    "mcp"
+  ],
+  "type": "module",
+  "main": "./lib/index.js",
+  "bin": {
+    "dsh-live-orchestrator": "./bin/cli.mjs"
+  },
+  "exports": {
+    ".": {
+      "default": "./lib/index.js"
+    },
+    "./client": "./dist/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./icon": "./assets/icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "assets",
+    "lib",
+    "dist",
+    "mcp-server",
+    "skill",
+    "bin",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.0.0",
+    "dsh": ">=0.2.2-rc.2"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    },
+    "catalog": {
+      "category": "workflow",
+      "summary": {
+        "en": "Let Antigravity, Codex, or any MCP host act as the orchestrator brain while offloading coding, search, and troubleshooting to local DSH Desktop — live in your workspace and ready for manual takeover.",
+        "zh": "让 Antigravity、Codex 等外部主模型当「编排大脑」，把写代码、搜仓库、查环境等重活实时外包给本机 DSH 桌面端执行——精准归属工作区、实时可见、随时人工接管。"
+      },
+      "capabilities": [
+        "agents",
+        "llm",
+        "mcp",
+        "session",
+        "ui-settings"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "prepack": "npm run build",
+    "mcp": "node mcp-server/server.mjs",
+    "install:hosts": "node bin/cli.mjs install all"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "typescript": "5.9.3",
+    "@types/node": "22.19.0",
+    "@types/react": "18.3.27",
+    "@types/react-dom": "18.3.7"
+  }
+}
