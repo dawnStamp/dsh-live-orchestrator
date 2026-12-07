@@ -38,9 +38,9 @@ Search for **`dsh-live-orchestrator`** in the **DSH Plugin Market (`dsh-market`)
 
 ```bash
 # Install prebuilt tarball from GitHub Releases (Desktop or Web profile)
-dsh plugin --profile desktop add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.0/dsh-live-orchestrator-1.0.0.tgz
+dsh plugin --profile desktop add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.1/dsh-live-orchestrator-1.0.1.tgz
 # or for DSH Web:
-dsh plugin --profile web add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.0/dsh-live-orchestrator-1.0.0.tgz
+dsh plugin --profile web add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.1/dsh-live-orchestrator-1.0.1.tgz
 
 # Or install directly from GitHub source
 dsh plugin --profile desktop add github:dawnStamp/dsh-live-orchestrator
