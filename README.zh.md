@@ -37,12 +37,12 @@
 在 **DSH 插件市场（`dsh-market`）** 中搜索 **`dsh-live-orchestrator`** 点击安装，或执行命令行：
 
 ```bash
-# 从 npm / DSH 插件市场安装（兼容 Desktop 与 Web profile）
-dsh plugin --profile desktop add dsh-live-orchestrator
+# 从 GitHub Releases 预构建包安装（兼容 Desktop 与 Web profile）
+dsh plugin --profile desktop add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.0/dsh-live-orchestrator-1.0.0.tgz
 # 若使用 DSH Web 端：
-dsh plugin --profile web add dsh-live-orchestrator
+dsh plugin --profile web add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.0/dsh-live-orchestrator-1.0.0.tgz
 
-# 或直接从 GitHub 仓库安装
+# 或直接从 GitHub 源码仓库安装
 dsh plugin --profile desktop add github:dawnStamp/dsh-live-orchestrator
 ```
 
@@ -56,12 +56,12 @@ dsh plugin --profile desktop add github:dawnStamp/dsh-live-orchestrator
 2. 重启对应的 Antigravity / Codex 客户端并**新开一个会话**。
 3. 在新会话中让主模型调用 `dsh_status`，看到 `DSH 桌面端实时桥状态: 在线` 及工作区与模型列表即可开始使用。
 
-也可以通过命令行一键完成接入：
+也可以在已安装的插件目录（或本地源码目录）中通过命令行一键完成接入：
 
 ```bash
-npx dsh-live-orchestrator install all          # 一键接入 Antigravity 与 Codex
-npx dsh-live-orchestrator install antigravity  # 仅接入 Antigravity
-npx dsh-live-orchestrator install codex        # 仅接入 Codex
+node "<path-to-installed-plugin>/bin/cli.mjs" install all          # 一键接入 Antigravity 与 Codex
+node "<path-to-installed-plugin>/bin/cli.mjs" install antigravity  # 仅接入 Antigravity
+node "<path-to-installed-plugin>/bin/cli.mjs" install codex        # 仅接入 Codex
 ```
 
 <details>

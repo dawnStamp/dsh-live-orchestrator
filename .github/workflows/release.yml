@@ -1,0 +1,68 @@
+name: Release Prebuilt Tarball
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund --registry=https://registry.npmjs.org
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build client bundle
+        run: npm run build
+
+      - name: Pack tarball
+        run: npm pack
+
+      - name: Resolve version and tag
+        id: meta
+        shell: bash
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          TARBALL="dsh-live-orchestrator-${VERSION}.tgz"
+          if [ ! -f "$TARBALL" ]; then
+            echo "Expected tarball not found: $TARBALL" >&2
+            exit 1
+          fi
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="$GITHUB_REF_NAME"
+            if [ "$TAG" != "v${VERSION}" ]; then
+              echo "Tag ($TAG) does not match package.json version (v${VERSION})" >&2
+              exit 1
+            fi
+          else
+            TAG="v${VERSION}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          TARBALL: ${{ steps.meta.outputs.tarball }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$TARBALL" --clobber
+          else
+            gh release create "$TAG" "$TARBALL" --title "$TAG" --generate-notes
+          fi

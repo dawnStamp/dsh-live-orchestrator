@@ -2,7 +2,7 @@
 
 面向外部编排客户端（以 Antigravity 桌面端 / IDE / `agy` CLI 与 Codex 为主，兼容其他标准本地 `stdio` MCP 客户端）的轻量本地 `stdio` MCP Server（纯 Node.js ESM，零外部依赖），通过本机 `http://127.0.0.1:24810` 与 DSH 桌面端的 `dsh-live-orchestrator` 插件联动。
 
-> 推荐使用 DSH 设置页「协同编排 → 编排端一键接入」或命令行 `npx dsh-live-orchestrator install all` 自动完成注册，无需手写下方配置。
+> 推荐使用 DSH 设置页「协同编排 → 编排端一键接入」或在已安装的插件目录运行 `node bin/cli.mjs install all` 自动完成注册，无需手写下方配置。
 
 ## 文件说明
 

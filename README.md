@@ -37,12 +37,12 @@
 Search for **`dsh-live-orchestrator`** in the **DSH Plugin Market (`dsh-market`)** and install it with one click, or run:
 
 ```bash
-# Install from npm / DSH Plugin Market (Desktop or Web profile)
-dsh plugin --profile desktop add dsh-live-orchestrator
+# Install prebuilt tarball from GitHub Releases (Desktop or Web profile)
+dsh plugin --profile desktop add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.0/dsh-live-orchestrator-1.0.0.tgz
 # or for DSH Web:
-dsh plugin --profile web add dsh-live-orchestrator
+dsh plugin --profile web add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.0/dsh-live-orchestrator-1.0.0.tgz
 
-# Or install directly from GitHub
+# Or install directly from GitHub source
 dsh plugin --profile desktop add github:dawnStamp/dsh-live-orchestrator
 ```
 
@@ -56,12 +56,12 @@ Open **Settings → 协同编排** inside DSH Desktop:
 2. Restart the target Antigravity / Codex client and open a **new conversation**.
 3. Ask the host model to run `dsh_status` — once you see the bridge online along with your workspaces and model catalog, you are ready to go.
 
-You can also run the same setup from the CLI:
+You can also run the same setup from the CLI in your installed plugin directory (or local source directory):
 
 ```bash
-npx dsh-live-orchestrator install all          # Connect both Antigravity and Codex
-npx dsh-live-orchestrator install antigravity  # Connect Antigravity only
-npx dsh-live-orchestrator install codex        # Connect Codex only
+node "<path-to-installed-plugin>/bin/cli.mjs" install all          # Connect both Antigravity and Codex
+node "<path-to-installed-plugin>/bin/cli.mjs" install antigravity  # Connect Antigravity only
+node "<path-to-installed-plugin>/bin/cli.mjs" install codex        # Connect Codex only
 ```
 
 <details>
