@@ -374,10 +374,11 @@ var REUSE_PRESETS = [
   { label: "6 \u5C0F\u65F6", minutes: 360 },
   { label: "24 \u5C0F\u65F6", minutes: 1440 }
 ];
-var STALL_DEFAULT_SEC = 120;
+var STALL_DEFAULT_SEC = 180;
 var STALL_PRESETS = [
   { label: "60 \u79D2", seconds: 60 },
   { label: "120 \u79D2", seconds: 120 },
+  { label: "180 \u79D2", seconds: 180 },
   { label: "300 \u79D2", seconds: 300 },
   { label: "600 \u79D2", seconds: 600 }
 ];
@@ -913,7 +914,7 @@ function BridgeSettings() {
       value: form.defaultTimeoutSec,
       onChange: (event) => update("defaultTimeoutSec", event.target.value)
     }
-  ), /* @__PURE__ */ import_react2.default.createElement("span", { className: "lb-unit" }, "\u79D2")), /* @__PURE__ */ import_react2.default.createElement(Cell, { title: "\u5361\u6B7B\u7194\u65AD\u4FDD\u62A4", note: "\u5F00\u542F\u540E\uFF0C\u4EFB\u52A1\u957F\u65F6\u95F4\u65E0\u65B0\u8FDB\u5C55\u5C06\u63D0\u524D\u56DE\u62A5 STALLED\uFF0C\u4E0D\u5F3A\u6740\u4F1A\u8BDD" }, /* @__PURE__ */ import_react2.default.createElement(
+  ), /* @__PURE__ */ import_react2.default.createElement("span", { className: "lb-unit" }, "\u79D2")), /* @__PURE__ */ import_react2.default.createElement(Cell, { title: "\u5361\u6B7B\u7194\u65AD\u4FDD\u62A4", note: "\u5F00\u542F\u540E\uFF0C\u4EC5\u5F53\u4E3B\u4F1A\u8BDD\u53CA\u5B50\u4EE3\u7406\u6811\u3001\u6D3B\u8DC3\u540E\u53F0\u4EFB\u52A1\u5747\u957F\u65F6\u95F4\u65E0\u65B0\u8FDB\u5C55\u65F6\u56DE\u62A5 STALLED\uFF0C\u4E0D\u5F3A\u6740\u4F1A\u8BDD" }, /* @__PURE__ */ import_react2.default.createElement(
     Toggle,
     {
       checked: stallEnabled,
@@ -1032,7 +1033,7 @@ function BridgeSettings() {
       value: form.maxConvMapEntries,
       onChange: (event) => update("maxConvMapEntries", event.target.value)
     }
-  ), /* @__PURE__ */ import_react2.default.createElement("span", { className: "lb-unit" }, "\u6761"))), /* @__PURE__ */ import_react2.default.createElement(Group, { title: "\u8FD0\u884C\u4E0E\u7EF4\u62A4" }, hasActivity ? /* @__PURE__ */ import_react2.default.createElement(import_react2.default.Fragment, null, activeTasks.map((task) => /* @__PURE__ */ import_react2.default.createElement("div", { className: "lb-cell", key: task.sessionId }, /* @__PURE__ */ import_react2.default.createElement("div", { className: "lb-cell-text" }, /* @__PURE__ */ import_react2.default.createElement("span", { className: "lb-cell-title" }, task.title || task.sessionId), /* @__PURE__ */ import_react2.default.createElement("span", { className: "lb-cell-note" }, task.accessMode === "write" ? "\u5199\u9501\u72EC\u5360" : "\u53EA\u8BFB\u5E76\u53D1", " \xB7 ", formatDuration(task.elapsedMs), task.stalled ? ` \xB7 \u5DF2\u5361\u987F ${task.idleSec}s` : "")), /* @__PURE__ */ import_react2.default.createElement("div", { className: "lb-cell-control" }, /* @__PURE__ */ import_react2.default.createElement(
+  ), /* @__PURE__ */ import_react2.default.createElement("span", { className: "lb-unit" }, "\u6761"))), /* @__PURE__ */ import_react2.default.createElement(Group, { title: "\u8FD0\u884C\u4E0E\u7EF4\u62A4" }, hasActivity ? /* @__PURE__ */ import_react2.default.createElement(import_react2.default.Fragment, null, activeTasks.map((task) => /* @__PURE__ */ import_react2.default.createElement("div", { className: "lb-cell", key: task.sessionId }, /* @__PURE__ */ import_react2.default.createElement("div", { className: "lb-cell-text" }, /* @__PURE__ */ import_react2.default.createElement("span", { className: "lb-cell-title" }, task.title || task.sessionId), /* @__PURE__ */ import_react2.default.createElement("span", { className: "lb-cell-note" }, task.accessMode === "write" ? "\u5199\u9501\u72EC\u5360" : "\u53EA\u8BFB\u5E76\u53D1", " \xB7 ", formatDuration(task.elapsedMs), task.activeSubagentCount ? ` \xB7 ${task.activeSubagentCount} \u4E2A\u5B50\u4EE3\u7406\u8FD0\u884C\u4E2D` : "", task.activeJobCount ? ` \xB7 ${task.activeJobCount} \u4E2A\u540E\u53F0\u4EFB\u52A1` : "", task.pendingInputCount ? " \xB7 \u7B49\u5F85\u684C\u9762\u7AEF\u786E\u8BA4" : "", task.stalled ? ` \xB7 \u5DF2\u5361\u987F ${task.idleSec}s` : "")), /* @__PURE__ */ import_react2.default.createElement("div", { className: "lb-cell-control" }, /* @__PURE__ */ import_react2.default.createElement(
     "button",
     {
       className: "lb-btn-tiny lb-btn-danger",

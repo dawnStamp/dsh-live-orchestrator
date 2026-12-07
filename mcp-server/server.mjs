@@ -25,7 +25,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const SERVER_NAME = 'dsh-executor';
-const SERVER_VERSION = '1.0.0';
+const SERVER_VERSION = '1.0.2';
 const WAIT_SCRIPT_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'wait.mjs');
 const EXPLICIT_BRIDGE_URL = (process.env.DSH_LIVE_BRIDGE_URL || '').trim().replace(/\/+$/u, '');
 const FALLBACK_BRIDGE_URL = 'http://127.0.0.1:24810';
@@ -327,7 +327,7 @@ const TOOLS = [
   {
     name: 'dsh_run',
     description:
-      '向 DSH 桌面端派发开发、修改或重型只读排查任务（支持 DSH 已配置的 netcatty/dbx/apipost 等 MCP），自动归入与 cwd 匹配的 DSH 工作区，显式指定 agentPreset（默认 standard），并以 `<任务标题> <来源标识>:<sourceConversationId>` 命名标题（标题在前，便于侧边栏直接看到任务名；来源标识默认 Antigravity，可传 sourceHost 覆盖）。默认情况下，同一来源会话在同目录再次调用会自动原地续写上一次空闲 DSH 会话以保留完整上下文（如需强开新会话请传 forceNewSession:true）；复用与否及有效期受 DSH 设置页配置约束。新建会话会套用 DSH 设置页的默认模型/推理强度，续聊沿用该会话当前模型。支持同目录并发硬写锁（write 独占 / read-only 并发）、120s 非破坏性卡死检测与超长输出自动落盘（>8000 字符）。',
+      '向 DSH 桌面端派发开发、修改或重型只读排查任务（支持 DSH 已配置的 netcatty/dbx/apipost 等 MCP），自动归入与 cwd 匹配的 DSH 工作区，显式指定 agentPreset（默认 standard），并以 `<任务标题> <来源标识>:<sourceConversationId>` 命名标题（标题在前，便于侧边栏直接看到任务名；来源标识默认 Antigravity，可传 sourceHost 覆盖）。默认情况下，同一来源会话在同目录再次调用会自动原地续写上一次空闲 DSH 会话以保留完整上下文（如需强开新会话请传 forceNewSession:true）；复用与否及有效期受 DSH 设置页配置约束。新建会话会套用 DSH 设置页的默认模型/推理强度，续聊沿用该会话当前模型。支持同目录并发硬写锁（write 独占 / read-only 并发）、180s 非破坏性卡死检测（联合追踪子代理树与活跃 Job 进展，并透出待审批/提问阻塞原因）与超长输出自动落盘（>8000 字符）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -379,7 +379,7 @@ const TOOLS = [
         },
         stallTimeoutSec: {
           type: 'number',
-          description: '可选：非破坏性卡死判定秒数（默认沿用 DSH 设置页配置，出厂 120；连续该时长无新会话事件且仍运行则返回 STATUS: STALLED，传 0 关闭）。',
+          description: '可选：非破坏性卡死判定秒数（默认沿用 DSH 设置页配置，出厂 180；整棵子代理树与活跃 Job 连续该时长均无新进展且仍运行则返回 STATUS: STALLED，传 0 关闭）。',
         },
         inlineSummaryLimit: {
           type: 'number',
@@ -497,7 +497,34 @@ function formatRunReport(res) {
   ];
 
   if (res.status === 'STALLED') {
-    lines.push(`IDLE: ${res.idleSec ?? '?'}s（卡死阈值 ${res.stallTimeoutSec ?? 120}s，未强杀 DSH 会话）`);
+    lines.push(`IDLE: ${res.idleSec ?? '?'}s（卡死阈值 ${res.stallTimeoutSec ?? 180}s，未强杀 DSH 会话）`);
+  }
+  if (Array.isArray(res.activeSubagents) && res.activeSubagents.length > 0) {
+    const subText = res.activeSubagents
+      .slice(0, 6)
+      .map((s) => `${s.name || s.sessionId}${s.label ? `(${s.label})` : ''}`)
+      .join(', ');
+    lines.push(`ACTIVE_SUBAGENTS: ${res.activeSubagents.length} (${subText})`);
+  }
+  if (Array.isArray(res.activeJobs) && res.activeJobs.length > 0) {
+    const jobText = res.activeJobs
+      .slice(0, 4)
+      .map((j) => `${j.kind}${j.label ? `(${j.label.slice(0, 48)})` : ''}`)
+      .join(', ');
+    lines.push(`ACTIVE_JOBS: ${res.activeJobs.length} (${jobText})`);
+  }
+  if (Array.isArray(res.pendingInputs) && res.pendingInputs.length > 0) {
+    const inputText = res.pendingInputs
+      .map((p) => {
+        const k = p.kind === 'approval' ? '权限审批弹窗' : p.kind === 'question' ? '用户提问确认' : p.event || '交互确认';
+        const target = p.isSubagent ? `子代理 ${p.name || p.label || p.sessionId}` : '主会话';
+        return `${target}: ${k}`;
+      })
+      .join('; ');
+    lines.push(`PENDING_INPUTS: ${inputText}`);
+  }
+  if (res.blockReason) {
+    lines.push(`BLOCK_REASON: ${res.blockReason}`);
   }
   if (res.reportPath) {
     lines.push(
@@ -530,10 +557,11 @@ function formatRunReport(res) {
     if (res.latestTextPreview) {
       lines.push('', '--- 卡顿前的最新输出预览 ---', res.latestTextPreview);
     }
-    lines.push(
-      '',
-      '【下一步提示】该 DSH 会话已超过空闲阈值无新事件推进（可能等待审批弹窗、命令卡住或模型响应异常），桥接插件未强杀会话。请前往 DSH 桌面端对应工作区查看；若解除阻塞后可继续等待（wait.mjs / dsh_status），若需中止并释放同目录写锁请调用 dsh_cancel(sessionId)。',
-    );
+    const hasPendingInput = Array.isArray(res.pendingInputs) && res.pendingInputs.length > 0;
+    const stallHint = hasPendingInput
+      ? `【下一步提示】检测到桌面端存在待确认弹窗（${res.blockReason || '权限审批或用户提问'}），已超过空闲阈值未推进，桥接插件未强杀会话。请前往 DSH 桌面端对应工作区处理该弹窗；解除阻塞后可继续等待（wait.mjs / dsh_status），若需中止并释放同目录写锁请调用 dsh_cancel(sessionId)。`
+      : '【下一步提示】该 DSH 会话（含全部子代理与后台任务）已超过空闲阈值无新事件推进（可能命令卡住或模型响应异常），桥接插件未强杀会话。请前往 DSH 桌面端对应工作区查看；若解除阻塞后可继续等待（wait.mjs / dsh_status），若需中止并释放同目录写锁请调用 dsh_cancel(sessionId)。';
+    lines.push('', stallHint);
     return lines.join('\n');
   }
 
@@ -629,7 +657,7 @@ async function handleToolCall(toolName, args = {}) {
       ? '关闭（每次新建会话）'
       : `开启${Number(cfg.reuseMaxIdleMinutes) > 0 ? `（空闲 ≤ ${cfg.reuseMaxIdleMinutes} 分钟才复用）` : '（不限空闲时长）'}`;
     const timeoutSec = Number.isFinite(cfg.defaultTimeoutSec) ? cfg.defaultTimeoutSec : 600;
-    const stallSec = Number.isFinite(cfg.defaultStallTimeoutSec) ? cfg.defaultStallTimeoutSec : health.defaultStallTimeoutSec ?? 120;
+    const stallSec = Number.isFinite(cfg.defaultStallTimeoutSec) ? cfg.defaultStallTimeoutSec : health.defaultStallTimeoutSec ?? 180;
     const hostOverrideNote = process.env.DSH_ORCHESTRATOR_HOST === undefined
       ? ''
       : ORCHESTRATOR_HOST

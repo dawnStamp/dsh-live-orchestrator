@@ -48,7 +48,7 @@ description: 当用户希望由当前 Antigravity 主模型担任编排大脑、
 * **新建会话的 Preset 默认是 `standard`**，仅当用户指定时传 `agentPreset`。**严禁在用户未明确要求时私自传 `reasoningEffort` 修改思考等级，默认必须留空以完全遵循 DSH 自身配置**；仅当用户明确指定某档位时才传 `reasoningEffort`（常见值包括 `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`，以目标模型目录为准）。桥接配置 `defaultReasoningEffort` 非空时可作为覆盖默认值，否则新会话继承桌面端默认，自动复用和显式续聊保留当前设置。
 * **模型默认留空**，新建时沿用桌面端默认模型（见 `dsh_status`），续聊时沿用会话当前模型。需要换模型时才传 `provider` / `model`（先用 `dsh_status` 查准确 ID）。未指定推理强度且桥接配置也未指定时，切换模型路由使用目标模型的默认档位。
 * **卡死熔断与超长输出自动落盘**：
-  * 默认连续 `120s` 无新会话事件推进且仍在运行时返回 `STATUS: STALLED` 提前唤醒（不强杀 DSH 会话），可按次传 `stallTimeoutSec` 调整或传 `0` 关闭；
+  * 默认连续 `180s` 整棵会话树（含子代理与运行中后台任务）均无新事件推进且仍在运行时返回 `STATUS: STALLED` 提前唤醒（不强杀 DSH 会话；若检测到桌面端待审批或提问弹窗会在 `PENDING_INPUTS` / `BLOCK_REASON` 中标明），可按次传 `stallTimeoutSec` 调整或传 `0` 关闭；
   * 默认 `<= 8000` 字符直接返回完整摘要，超限时完整原文自动落盘至 `~/.dsh/live-bridge-reports/` 并回传首尾关键结论与 `FULL_REPORT` 路径（按需再 `read_file` 精读）；
 * **长任务采用“非阻塞 + 后台自动唤醒”模式（0 轮询额度消耗且防丢 `sessionId`）**：
   * 仅确定 **1 分钟内**能结束的极小任务可用默认 `wait: true` 同步取结果；
@@ -68,7 +68,7 @@ description: 当用户希望由当前 Antigravity 主模型担任编排大脑、
 * 若 `dsh_run` / `dsh_status` / `wait.mjs` 返回 **`STATUS: NEED_INPUT`**：
   * 问题能直接从当前主对话上下文回答的 → 立刻调用 `dsh_resume(sessionId, 补充说明)` 喂回给同一个 DSH 会话继续执行（长续聊同样可传 `wait: false`）；
   * 涉及业务拍板、主模型也拿不准的 → 先把问题整理出来问用户，拿到答复后再调 `dsh_resume(sessionId, 用户确认结果)` 接着做。
-* 若返回 **`STATUS: STALLED`**：表示会话已超过空闲阈值无新事件推进（可能等待桌面端审批弹窗或外部命令卡住），桥接端**未强杀会话**；先告知用户前往 DSH 桌面端对应工作区检查（附 `sessionId` 与标题），解除阻塞后可重跑 `wait.mjs` 继续等待，或按用户指令调 `dsh_cancel(sessionId)` 中止并释放同目录写锁。
+* 若返回 **`STATUS: STALLED`**：表示会话及全部子代理/后台任务已超过空闲阈值均无新事件推进，桥接端**未强杀会话**；优先查看返回的 `PENDING_INPUTS` / `BLOCK_REASON` / `ACTIVE_SUBAGENTS` / `ACTIVE_JOBS` 并告知用户前往 DSH 桌面端对应工作区检查（附 `sessionId`、标题与具体阻塞原因），解除阻塞后可重跑 `wait.mjs` 继续等待，或按用户指令调 `dsh_cancel(sessionId)` 中止并释放同目录写锁。
 * 若返回 **`STATUS: RUNNING`** 或 **`STATUS: TIMEOUT`**：该 `sessionId` 仍在 DSH 桌面端运行，后续继续调 `dsh_status(sessionId, waitMs=15000)` 或 `wait.mjs` 收取结果，或告知用户直接在 DSH 桌面端对应工作区观看/接管。
 * 若遇到**同目录写锁冲突（HTTP 409）**：向用户说明当前持有写锁的 `sessionId` 与状态，选择等待其完成、对只读任务改传 `accessMode: "read-only"`，或在用户确认后 `dsh_cancel` 旧会话。
 * 若返回包含 **`VERSION_NOTICE`** 或 **`WARNING`**：务必在汇报中如实转告用户（提示 DSH 已升级到高于已验证基线的新版本，或事件摘要提取异常需核查）。

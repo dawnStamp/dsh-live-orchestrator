@@ -38,9 +38,9 @@ Search for **`dsh-live-orchestrator`** in the **DSH Plugin Market (`dsh-market`)
 
 ```bash
 # Install prebuilt tarball from GitHub Releases (Desktop or Web profile)
-dsh plugin --profile desktop add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.1/dsh-live-orchestrator-1.0.1.tgz
+dsh plugin --profile desktop add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.2/dsh-live-orchestrator-1.0.2.tgz
 # or for DSH Web:
-dsh plugin --profile web add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.1/dsh-live-orchestrator-1.0.1.tgz
+dsh plugin --profile web add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.2/dsh-live-orchestrator-1.0.2.tgz
 
 # Or install directly from GitHub source
 dsh plugin --profile desktop add github:dawnStamp/dsh-live-orchestrator
@@ -253,7 +253,7 @@ Polls `GET /status?waitMs=30000` until the task reaches `DONE`, `NEED_INPUT`, `S
 | `autoCreateWorkspace` | `false` | Automatically register `cwd` as a DSH workspace when unmatched |
 | `defaultSourceHost` | `Antigravity` | Default host label in session titles (no colons or whitespace) |
 | `defaultTimeoutSec` | `600` | Sync wait timeout in seconds (`30–3600`) |
-| `defaultStallTimeoutSec` | `120` | Idle seconds before reporting `STATUS: STALLED` (`0–3600`, `0` disables) |
+| `defaultStallTimeoutSec` | `180` | Idle seconds across the session tree (including subagents &amp; active jobs) before reporting `STATUS: STALLED` (`0–3600`, `0` disables) |
 | `inlineSummaryLimit` | `8000` | Max inline characters (`1000–200000`) before offloading to disk |
 | `defaultAccessMode` | `write` | `write` (exclusive lock) or `read-only` (concurrent reads) |
 | `reportDir` | `""` | Custom report directory (empty defaults to `$DSH_HOME/live-bridge-reports`) |

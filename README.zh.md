@@ -38,9 +38,9 @@
 
 ```bash
 # 从 GitHub Releases 预构建包安装（兼容 Desktop 与 Web profile）
-dsh plugin --profile desktop add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.1/dsh-live-orchestrator-1.0.1.tgz
+dsh plugin --profile desktop add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.2/dsh-live-orchestrator-1.0.2.tgz
 # 若使用 DSH Web 端：
-dsh plugin --profile web add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.1/dsh-live-orchestrator-1.0.1.tgz
+dsh plugin --profile web add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.2/dsh-live-orchestrator-1.0.2.tgz
 
 # 或直接从 GitHub 源码仓库安装
 dsh plugin --profile desktop add github:dawnStamp/dsh-live-orchestrator
@@ -253,7 +253,7 @@ node "<path-to-package>/mcp-server/wait.mjs" "<sessionId>" [maxMinutes]
 | `autoCreateWorkspace` | `false` | `cwd` 未匹配到 DSH 工作区时是否自动创建 |
 | `defaultSourceHost` | `Antigravity` | 会话标题中的默认来源标识（不能含冒号或空白） |
 | `defaultTimeoutSec` | `600` | 同步等待超时上限（`30–3600` 秒） |
-| `defaultStallTimeoutSec` | `120` | 无新事件推进的卡死判定阈值（`0–3600` 秒，`0` 为关闭） |
+| `defaultStallTimeoutSec` | `180` | 主会话及子代理树、活跃后台任务均无新进展时的卡死判定阈值（`0–3600` 秒，`0` 为关闭） |
 | `inlineSummaryLimit` | `8000` | 内联摘要最大字符数（`1000–200000`），超出自动落盘 |
 | `defaultAccessMode` | `write` | `write`（同目录独占写锁）或 `read-only`（同目录并发只读） |
 | `reportDir` | `""` | 自定义超长报告保存目录（留空使用 `$DSH_HOME/live-bridge-reports`） |

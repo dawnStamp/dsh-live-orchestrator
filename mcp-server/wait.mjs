@@ -1,5 +1,5 @@
 /**
- * dsh-executor 后台等待脚本（v1.0.0，零外部依赖，纯 Node.js ESM）
+ * dsh-executor 后台等待脚本（v1.0.2，零外部依赖，纯 Node.js ESM）
  *
  * 作用：配合 Antigravity 的 `run_command` 后台任务自动唤醒机制，解决长任务场景下
  * “既不阻塞 MCP、又不让主模型反复调 dsh_status 轮询烧额度”的矛盾：
@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const WAIT_SCRIPT_VERSION = '1.0.0';
+const WAIT_SCRIPT_VERSION = '1.0.2';
 const EXPLICIT_BRIDGE_URL = (process.env.DSH_LIVE_BRIDGE_URL || '').trim().replace(/\/+$/u, '');
 const FALLBACK_BRIDGE_URL = 'http://127.0.0.1:24810';
 
@@ -84,7 +84,34 @@ function formatReport(res) {
     `ELAPSED: ${((res.elapsedMs || 0) / 1000).toFixed(2)}s | TOOL_CALLS: ${res.toolCallTotal || 0} (${toolsText})`,
   ];
   if (res.status === 'STALLED') {
-    lines.push(`IDLE: ${res.idleSec ?? '?'}s（卡死阈值 ${res.stallTimeoutSec ?? 120}s，未强杀 DSH 会话）`);
+    lines.push(`IDLE: ${res.idleSec ?? '?'}s（卡死阈值 ${res.stallTimeoutSec ?? 180}s，未强杀 DSH 会话）`);
+  }
+  if (Array.isArray(res.activeSubagents) && res.activeSubagents.length > 0) {
+    const subText = res.activeSubagents
+      .slice(0, 6)
+      .map((s) => `${s.name || s.sessionId}${s.label ? `(${s.label})` : ''}`)
+      .join(', ');
+    lines.push(`ACTIVE_SUBAGENTS: ${res.activeSubagents.length} (${subText})`);
+  }
+  if (Array.isArray(res.activeJobs) && res.activeJobs.length > 0) {
+    const jobText = res.activeJobs
+      .slice(0, 4)
+      .map((j) => `${j.kind}${j.label ? `(${j.label.slice(0, 48)})` : ''}`)
+      .join(', ');
+    lines.push(`ACTIVE_JOBS: ${res.activeJobs.length} (${jobText})`);
+  }
+  if (Array.isArray(res.pendingInputs) && res.pendingInputs.length > 0) {
+    const inputText = res.pendingInputs
+      .map((p) => {
+        const k = p.kind === 'approval' ? '权限审批弹窗' : p.kind === 'question' ? '用户提问确认' : p.event || '交互确认';
+        const target = p.isSubagent ? `子代理 ${p.name || p.label || p.sessionId}` : '主会话';
+        return `${target}: ${k}`;
+      })
+      .join('; ');
+    lines.push(`PENDING_INPUTS: ${inputText}`);
+  }
+  if (res.blockReason) {
+    lines.push(`BLOCK_REASON: ${res.blockReason}`);
   }
   if (res.reportPath) {
     lines.push(
@@ -99,10 +126,11 @@ function formatReport(res) {
     if (res.latestTextPreview) {
       lines.push('', '--- 卡顿前的最新输出预览 ---', res.latestTextPreview);
     }
-    lines.push(
-      '',
-      '【下一步提示】该 DSH 会话已超过设定空闲阈值无新事件推进（可能等待权限弹窗确认、外部命令卡住或模型响应异常），后台未强杀会话。请前往 DSH 桌面端对应工作区检查；若解除阻塞后需继续等待可重跑 wait.mjs，若需中止并释放同目录写锁请调用 dsh_cancel(sessionId)。',
-    );
+    const hasPendingInput = Array.isArray(res.pendingInputs) && res.pendingInputs.length > 0;
+    const stallHint = hasPendingInput
+      ? `【下一步提示】检测到桌面端存在待确认弹窗（${res.blockReason || '权限审批或用户提问'}），已超过空闲阈值未推进，后台未强杀会话。请前往 DSH 桌面端对应工作区处理该弹窗；解除阻塞后可重跑 wait.mjs 继续等待，若需中止并释放同目录写锁请调用 dsh_cancel(sessionId)。`
+      : '【下一步提示】该 DSH 会话（含全部子代理与后台任务）已超过设定空闲阈值无新事件推进（可能外部命令卡住或模型响应异常），后台未强杀会话。请前往 DSH 桌面端对应工作区检查；若解除阻塞后需继续等待可重跑 wait.mjs，若需中止并释放同目录写锁请调用 dsh_cancel(sessionId)。';
+    lines.push('', stallHint);
     return lines.join('\n');
   }
 

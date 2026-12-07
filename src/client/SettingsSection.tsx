@@ -45,10 +45,11 @@ const REUSE_PRESETS: Array<{ label: string; minutes: number }> = [
 ];
 
 /** 卡死熔断快捷档位（秒）与开启时的默认值 */
-const STALL_DEFAULT_SEC = 120;
+const STALL_DEFAULT_SEC = 180;
 const STALL_PRESETS: Array<{ label: string; seconds: number }> = [
   { label: "60 秒", seconds: 60 },
   { label: "120 秒", seconds: 120 },
+  { label: "180 秒", seconds: 180 },
   { label: "300 秒", seconds: 300 },
   { label: "600 秒", seconds: 600 },
 ];
@@ -781,7 +782,7 @@ export function BridgeSettings() {
           />
           <span className="lb-unit">秒</span>
         </Cell>
-        <Cell title="卡死熔断保护" note="开启后，任务长时间无新进展将提前回报 STALLED，不强杀会话">
+        <Cell title="卡死熔断保护" note="开启后，仅当主会话及子代理树、活跃后台任务均长时间无新进展时回报 STALLED，不强杀会话">
           <Toggle
             checked={stallEnabled}
             onChange={(next) => update("defaultStallTimeoutSec", next ? String(stallSeconds || STALL_DEFAULT_SEC) : "0")}
@@ -920,6 +921,9 @@ export function BridgeSettings() {
                   <span className="lb-cell-title">{task.title || task.sessionId}</span>
                   <span className="lb-cell-note">
                     {task.accessMode === "write" ? "写锁独占" : "只读并发"} · {formatDuration(task.elapsedMs)}
+                    {task.activeSubagentCount ? ` · ${task.activeSubagentCount} 个子代理运行中` : ""}
+                    {task.activeJobCount ? ` · ${task.activeJobCount} 个后台任务` : ""}
+                    {task.pendingInputCount ? " · 等待桌面端确认" : ""}
                     {task.stalled ? ` · 已卡顿 ${task.idleSec}s` : ""}
                   </span>
                 </div>

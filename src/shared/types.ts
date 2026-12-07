@@ -76,6 +76,9 @@ export interface ActiveTaskRow {
   elapsedMs: number;
   idleSec: number;
   stalled: boolean;
+  activeSubagentCount?: number;
+  activeJobCount?: number;
+  pendingInputCount?: number;
 }
 
 export interface CwdLockRow {
