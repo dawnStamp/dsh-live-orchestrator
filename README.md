@@ -38,9 +38,9 @@ Search for **`dsh-live-orchestrator`** in the **DSH Plugin Market (`dsh-market`)
 
 ```bash
 # Install prebuilt tarball from GitHub Releases (Desktop or Web profile)
-dsh plugin --profile desktop add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.2/dsh-live-orchestrator-1.0.2.tgz
+dsh plugin --profile desktop add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.3/dsh-live-orchestrator-1.0.3.tgz
 # or for DSH Web:
-dsh plugin --profile web add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.2/dsh-live-orchestrator-1.0.2.tgz
+dsh plugin --profile web add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.3/dsh-live-orchestrator-1.0.3.tgz
 
 # Or install directly from GitHub source
 dsh plugin --profile desktop add github:dawnStamp/dsh-live-orchestrator
@@ -188,6 +188,8 @@ Keep architecture decisions in the orchestrator while delegating multi-file edit
 
 Run multiple inspection tasks against the same repository without blocking on directory write locks:
 
+> **Parallel execution advice:** when work must fan out, use **a single DSH session** and have that session spawn its own subagents in parallel (`Promise.all` inside `run_code`). Do not split the work into multiple top-level DSH sessions unless the user explicitly asks for it.
+
 ```jsonc
 {
   "task": "Audit src/auth for token refresh edge cases without modifying any files.",
@@ -243,6 +245,34 @@ Polls `GET /status?waitMs=30000` until the task reaches `DONE`, `NEED_INPUT`, `S
 
 `Per-call MCP args` > `Settings UI ($DSH_HOME/live-bridge-config.json)` > `cordis.patch.yml` > `Built-in defaults`
 
+**Emergency fallback model.** `fallbackEnabled` / `fallbackProvider` / `fallbackModel` / `fallbackReasoningEffort` are an independent group from `defaultProvider` / `defaultModel` / `defaultReasoningEffort`: the latter still define the default model for newly created sessions, while the former take effect **only** when a call fails in a fallbackable way (rate limit / quota / auth / overloaded / network / model unavailable). On such errors the bridge degrades automatically **within the same session** (never creating a new session), retries at most **once** with the fallback model, and prefixes the returned report with a `FALLBACK:` line so the host can tell a degraded run from a normal one.
+
+`fallbackProvider` and `fallbackModel` both default to `null` (not configured). **Nothing degrades automatically until you fill them in** on the DSH Settings page or in `$DSH_HOME/live-bridge-config.json`, and the chosen provider / model must exist in your local DSH model catalog — the bridge refuses the retry (and reports `FALLBACK: 跳过兜底重试` with the reason) when it does not.
+
+> Example only — replace the placeholders with models from your own DSH model catalog:
+>
+> ```json
+> { "fallbackEnabled": true, "fallbackProvider": "<provider>", "fallbackModel": "<model>", "fallbackReasoningEffort": "high" }
+> ```
+
+**Which errors trigger the fallback**
+
+| Category | Meaning | Triggers fallback |
+| --- | --- | --- |
+| `rate_limit` | Rate limited (429 / too many requests) | Yes |
+| `quota` | Quota exhausted (402 / insufficient_quota / balance due) | Yes |
+| `auth` | Credentials or auth failure (401 / 403 / invalid api key / expired key) | Yes |
+| `overloaded` | Service overloaded (500/502/503/504/529 / overloaded / model busy) | Yes |
+| `network` | Network & upstream failure (ECONNRESET / ETIMEDOUT / ENOTFOUND / socket hang up / fetch failed) | Yes |
+| `model_unavailable` | Model unavailable (model not found / retired / channel offline) | Yes |
+| `cancelled` | Cancelled by the user | No |
+| `context_overflow` | Context too long (context length exceeded) | No |
+| `content_refused` | Refused by content safety | No |
+| `tool_failure` | Tool execution failed | No |
+| `unknown` | Unclassified (incl. empty response / broken stream / task's own business error) | No |
+
+Classification prefers DSH's structured error fields (`reason.error.code` / `status` in `turn/end`); message-pattern matching is only a fallback. In every case the bridge retries at most **once**, **only within the same session**, and **never creates a new session**.
+
 | Key | Default | Description |
 | --- | --- | --- |
 | `defaultProvider` / `defaultModel` | `null` | Default provider &amp; model ID for newly created sessions (`null` follows DSH Desktop default) |
@@ -261,6 +291,10 @@ Polls `GET /status?waitMs=30000` until the task reaches `DONE`, `NEED_INPUT`, `S
 | `reportGroupByWorkspace` | `true` | Group offloaded reports into workspace subdirectories |
 | `maxReportFiles` | `100` | Max retained report files (`10–2000`) |
 | `maxConvMapEntries` | `200` | Max persisted session mapping entries (`20–2000`) |
+| `fallbackEnabled` | `true` | Emergency fallback: auto-retry once on fallbackable model failures (rate limit / quota / auth / overloaded / network / model unavailable) |
+| `fallbackProvider` | `null` | Fallback provider ID used only for the emergency retry (`null` = not configured, nothing degrades; must be picked from your local DSH model catalog) |
+| `fallbackModel` | `null` | Fallback model ID used only for the emergency retry (`null` = not configured, nothing degrades; must exist in your local DSH model catalog) |
+| `fallbackReasoningEffort` | `high` | Reasoning effort for the emergency retry |
 
 #### Environment Variables
 

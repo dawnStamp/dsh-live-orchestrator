@@ -25,7 +25,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const SERVER_NAME = 'dsh-executor';
-const SERVER_VERSION = '1.0.2';
+const SERVER_VERSION = '1.0.3';
 const WAIT_SCRIPT_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'wait.mjs');
 const EXPLICIT_BRIDGE_URL = (process.env.DSH_LIVE_BRIDGE_URL || '').trim().replace(/\/+$/u, '');
 const FALLBACK_BRIDGE_URL = 'http://127.0.0.1:24810';
@@ -327,7 +327,7 @@ const TOOLS = [
   {
     name: 'dsh_run',
     description:
-      '向 DSH 桌面端派发开发、修改或重型只读排查任务（支持 DSH 已配置的 netcatty/dbx/apipost 等 MCP），自动归入与 cwd 匹配的 DSH 工作区，显式指定 agentPreset（默认 standard），并以 `<任务标题> <来源标识>:<sourceConversationId>` 命名标题（标题在前，便于侧边栏直接看到任务名；来源标识默认 Antigravity，可传 sourceHost 覆盖）。默认情况下，同一来源会话在同目录再次调用会自动原地续写上一次空闲 DSH 会话以保留完整上下文（如需强开新会话请传 forceNewSession:true）；复用与否及有效期受 DSH 设置页配置约束。新建会话会套用 DSH 设置页的默认模型/推理强度，续聊沿用该会话当前模型。支持同目录并发硬写锁（write 独占 / read-only 并发）、180s 非破坏性卡死检测（联合追踪子代理树与活跃 Job 进展，并透出待审批/提问阻塞原因）与超长输出自动落盘（>8000 字符）。',
+      '向 DSH 桌面端派发开发、修改或重型只读排查任务（支持 DSH 已配置的 netcatty/dbx/apipost 等 MCP），自动归入与 cwd 匹配的 DSH 工作区，显式指定 agentPreset（默认 standard），并以 `<任务标题> <来源标识>:<sourceConversationId>` 命名标题（标题在前，便于侧边栏直接看到任务名；来源标识默认 Antigravity，可传 sourceHost 覆盖）。默认情况下，同一来源会话在同目录再次调用会自动原地续写上一次空闲 DSH 会话以保留完整上下文（如需强开新会话请传 forceNewSession:true）；复用与否及有效期受 DSH 设置页配置约束。新建会话会套用 DSH 设置页的默认模型/推理强度，续聊沿用该会话当前模型。支持同目录并发硬写锁（write 独占 / read-only 并发）、180s 非破坏性卡死检测（联合追踪子代理树与活跃 Job 进展，并透出待审批/提问阻塞原因）与超长输出自动落盘（>8000 字符）。额度/限流/鉴权/过载/网络等当前模型无法继续的错误出现时，桥接端会在同一会话自动切到设置页配置的兜底模型重试一次（未配置则不降级），返回带 `FALLBACK:` 行；并行请只用一个 DSH 会话并在其内部拉子代理。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -405,7 +405,7 @@ const TOOLS = [
   {
     name: 'dsh_resume',
     description:
-      '沿用已有 sessionId 在 DSH 桌面端原地续聊：适用于同一任务的后续轮次继续处理（跟进排查、补充修改、提交代码）、回答执行器回报的 NEED_INPUT 疑问或按 git diff 审阅意见定点微调，完整保留前序上下文记忆。支持 wait:false 非阻塞派发、同目录写锁校验与卡死检测。',
+      '沿用已有 sessionId 在 DSH 桌面端原地续聊：适用于同一任务的后续轮次继续处理（跟进排查、补充修改、提交代码）、回答执行器回报的 NEED_INPUT 疑问或按 git diff 审阅意见定点微调，完整保留前序上下文记忆。支持 wait:false 非阻塞派发、同目录写锁校验与卡死检测。额度/限流/鉴权/过载/网络等当前模型无法继续的错误出现时，桥接端会在同一会话自动切到设置页配置的兜底模型重试一次（未配置则不降级），返回带 `FALLBACK:` 行；并行请只用一个 DSH 会话并在其内部拉子代理。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -534,6 +534,11 @@ function formatRunReport(res) {
   if (res.versionNotice) {
     lines.push(`VERSION_NOTICE: ${res.versionNotice}`);
   }
+  // 兜底降级单独成行，避免只藏在 WARNING 里被忽略
+  const fallbackLine = describeFallbackResult(res);
+  if (fallbackLine) {
+    lines.push(fallbackLine);
+  }
   if (res.warning) {
     lines.push(`WARNING: ${res.warning}`);
   }
@@ -591,6 +596,44 @@ function formatRunReport(res) {
     );
   }
   return lines.join('\n');
+}
+
+/** 从 /health 读取应急兜底配置并格式化成一行状态；未配置时明确引导，字段缺省安全降级，绝不抛错 */
+function describeFallbackConfig(health) {
+  const cfg = health?.config && typeof health.config === 'object' ? health.config : {};
+  const src = health?.fallback && typeof health.fallback === 'object' ? health.fallback : cfg;
+  const enabled = src.fallbackEnabled === true || src.enabled === true;
+  const provider = typeof src.fallbackProvider === 'string' ? src.fallbackProvider.trim() : typeof src.provider === 'string' ? src.provider.trim() : '';
+  const model = typeof src.fallbackModel === 'string' ? src.fallbackModel.trim() : typeof src.model === 'string' ? src.model.trim() : '';
+  const effortRaw = src.fallbackReasoningEffort ?? src.reasoningEffort;
+  const effort = typeof effortRaw === 'string' && effortRaw.trim() ? `（${effortRaw.trim()}）` : '';
+  // provider 与 model 必须同时配置才算可用；任一为空一律按「未配置」展示，避免出现半截渠道名
+  if (!provider || !model) {
+    return '未配置（请在设置页配置后方可自动降级）';
+  }
+  return enabled
+    ? `${provider}/${model}${effort} | 启用（仅在可降级的模型错误时自动降级，重试 1 次）`
+    : `${provider}/${model}${effort} | 未启用`;
+}
+
+/** 把结果里的兜底标记整理成独立的 FALLBACK 行：优先用结构化 fallback 的分类，其次从 warning 中抽取 */
+function describeFallbackResult(res) {
+  const fb = res?.fallback && typeof res.fallback === 'object' ? res.fallback : null;
+  if (fb?.triggered) {
+    const from = fb.from?.provider && fb.from?.model ? `${fb.from.provider}/${fb.from.model}` : fb.from?.model || '未知';
+    const to = fb.to?.provider && fb.to?.model ? `${fb.to.provider}/${fb.to.model}` : fb.to?.model || '兜底模型';
+    const suffix = res.status === 'ERROR' ? '（兜底重试后仍失败，详见下方 ERROR）' : '（已降级重试并拿到结果）';
+    const category = typeof fb.category === 'string' && fb.category.trim() ? fb.category.trim() : '';
+    const label = typeof fb.label === 'string' && fb.label.trim() ? fb.label.trim() : '';
+    // 结构化分类缺失（老版本结果）时退回通用措辞，保持行格式不变
+    const cause = category ? `因 ${category}${label ? `(${label})` : ''} ` : '';
+    return `FALLBACK: ${cause}降级 ${from} -> ${to}${suffix}`;
+  }
+  if (typeof res?.warning === 'string') {
+    const m = res.warning.match(/FALLBACK:\s*[^|]*/u);
+    if (m) return m[0].trim();
+  }
+  return null;
 }
 
 /** 路由并执行单个 MCP 工具调用 */
@@ -684,6 +727,7 @@ async function handleToolCall(toolName, args = {}) {
       `WAIT_SCRIPT: ${WAIT_SCRIPT_PATH}`,
       `DSH 版本: ${health.dshVersion || '未探测到'}（已验证基线 <= ${health.testedMaxVersion || '?'}）`,
       `外包默认模型: ${outsourceModel}（仅新建会话生效；续聊沿用会话当前模型） | 默认推理强度: ${reasoningLabel}`,
+      `应急兜底模型: ${describeFallbackConfig(health)}`,
       `默认外包 Preset: ${cfg.defaultAgentPreset || health.defaultAgentPreset || 'standard'} | 默认访问模式: ${cfg.defaultAccessMode || 'write'} | 运行中任务数: ${health.activeTasks ?? 0}`,
       `会话自动复用: ${reuseLabel} | 来源标识: ${cfg.defaultSourceHost || 'Antigravity'} | 自动创建工作区: ${cfg.autoCreateWorkspace === true ? '开启' : '关闭'}`,
       `设置页同步等待上限: ${timeoutSec}s | 卡死熔断阈值: ${stallSec}s | 超长落盘阈值: ${cfg.inlineSummaryLimit ?? health.inlineSummaryLimit ?? 8000} 字符${hostOverrideNote}`,

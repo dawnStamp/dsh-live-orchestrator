@@ -1,5 +1,5 @@
 /**
- * dsh-executor 后台等待脚本（v1.0.2，零外部依赖，纯 Node.js ESM）
+ * dsh-executor 后台等待脚本（v1.0.3，零外部依赖，纯 Node.js ESM）
  *
  * 作用：配合 Antigravity 的 `run_command` 后台任务自动唤醒机制，解决长任务场景下
  * “既不阻塞 MCP、又不让主模型反复调 dsh_status 轮询烧额度”的矛盾：
@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const WAIT_SCRIPT_VERSION = '1.0.2';
+const WAIT_SCRIPT_VERSION = '1.0.3';
 const EXPLICIT_BRIDGE_URL = (process.env.DSH_LIVE_BRIDGE_URL || '').trim().replace(/\/+$/u, '');
 const FALLBACK_BRIDGE_URL = 'http://127.0.0.1:24810';
 
@@ -119,6 +119,9 @@ function formatReport(res) {
     );
   }
   if (res.versionNotice) lines.push(`VERSION_NOTICE: ${res.versionNotice}`);
+  // 兜底降级单独成行，避免只藏在 WARNING 里被忽略
+  const fallbackLine = describeFallbackResult(res);
+  if (fallbackLine) lines.push(fallbackLine);
   if (res.warning) lines.push(`WARNING: ${res.warning}`);
   if (res.error) lines.push(`ERROR: ${res.error}`);
 
@@ -262,6 +265,26 @@ async function main() {
     ].join('\n'),
   );
   process.exit(0);
+}
+
+/** 把结果里的兜底标记整理成独立的 FALLBACK 行：优先用结构化 fallback 的分类，其次从 warning 中抽取 */
+function describeFallbackResult(res) {
+  const fb = res?.fallback && typeof res.fallback === 'object' ? res.fallback : null;
+  if (fb?.triggered) {
+    const from = fb.from?.provider && fb.from?.model ? `${fb.from.provider}/${fb.from.model}` : fb.from?.model || '未知';
+    const to = fb.to?.provider && fb.to?.model ? `${fb.to.provider}/${fb.to.model}` : fb.to?.model || '兜底模型';
+    const suffix = res.status === 'ERROR' ? '（兜底重试后仍失败，详见下方 ERROR）' : '（已降级重试并拿到结果）';
+    const category = typeof fb.category === 'string' && fb.category.trim() ? fb.category.trim() : '';
+    const label = typeof fb.label === 'string' && fb.label.trim() ? fb.label.trim() : '';
+    // 结构化分类缺失（老版本结果）时退回通用措辞，保持行格式不变
+    const cause = category ? `因 ${category}${label ? `(${label})` : ''} ` : '';
+    return `FALLBACK: ${cause}降级 ${from} -> ${to}${suffix}`;
+  }
+  if (typeof res?.warning === 'string') {
+    const m = res.warning.match(/FALLBACK:\s*[^|]*/u);
+    if (m) return m[0].trim();
+  }
+  return null;
 }
 
 main().catch((err) => {

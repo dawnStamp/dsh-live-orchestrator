@@ -7,6 +7,19 @@ export interface BridgeConfig {
   defaultProvider: string | null;
   defaultModel: string | null;
   defaultReasoningEffort: string | null;
+  /**
+   * 应急兜底：仅在首轮结果是「当前模型无法继续」的失败（限流/额度/鉴权/过载/网络/模型不可用）时，
+   * 于同一会话内改用兜底模型续写一次。与 defaultProvider/defaultModel/defaultReasoningEffort
+   * 相互独立，正常执行始终走「默认模型」。
+   * fallbackProvider / fallbackModel 默认 null，未配置时不自动降级；
+   * fallbackReasoningEffort 为必填枚举，无「跟随默认」取值。
+   */
+  fallbackEnabled: boolean;
+  /** 兜底渠道；默认 null，未配置时不自动降级 */
+  fallbackProvider: string | null;
+  /** 兜底模型；默认 null，未配置时不自动降级 */
+  fallbackModel: string | null;
+  fallbackReasoningEffort: string;
   defaultAgentPreset: string;
   autoReuseSession: boolean;
   reuseMaxIdleMinutes: number;

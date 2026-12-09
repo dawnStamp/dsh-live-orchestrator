@@ -38,9 +38,9 @@
 
 ```bash
 # 从 GitHub Releases 预构建包安装（兼容 Desktop 与 Web profile）
-dsh plugin --profile desktop add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.2/dsh-live-orchestrator-1.0.2.tgz
+dsh plugin --profile desktop add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.3/dsh-live-orchestrator-1.0.3.tgz
 # 若使用 DSH Web 端：
-dsh plugin --profile web add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.2/dsh-live-orchestrator-1.0.2.tgz
+dsh plugin --profile web add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.3/dsh-live-orchestrator-1.0.3.tgz
 
 # 或直接从 GitHub 源码仓库安装
 dsh plugin --profile desktop add github:dawnStamp/dsh-live-orchestrator
@@ -188,6 +188,8 @@ dsh plugin --profile desktop add link:/path/to/dsh-live-orchestrator
 
 仅做代码梳理、安全审查或环境只读排查时，使用 `read-only` 模式并发执行且不占写锁：
 
+> **并行执行建议**：确需并行时，**只用一个 DSH 会话**，由该会话在内部拉起子代理并行（在 `run_code` 内用 `Promise.all` 调 `subagent`）；除用户明确要求外，不要按接口/模块拆成多个顶层 DSH 会话。
+
 ```jsonc
 {
   "task": "排查 src/auth 下令牌刷新的边界条件，禁止修改任何文件。",
@@ -243,6 +245,34 @@ node "<path-to-package>/mcp-server/wait.mjs" "<sessionId>" [maxMinutes]
 
 `单次 MCP 显式传参` > `设置页持久化配置（$DSH_HOME/live-bridge-config.json）` > `cordis.patch.yml` > `内置默认值`
 
+**应急兜底模型**：`fallbackEnabled` / `fallbackProvider` / `fallbackModel` / `fallbackReasoningEffort` 与 `defaultProvider` / `defaultModel` / `defaultReasoningEffort` 是两类**相互独立**的配置——后者仍是新建会话的默认模型，前者**只在**调用因额度/用量/余额不足或 `429` 限流失败时生效。触发后桥接端会在**同一会话内**自动降级（绝不新建会话），用兜底模型**最多重试 1 次**，并在返回报告中附加 `FALLBACK:` 标注，便于编排端识别本次为降级执行。
+
+`fallbackProvider` 与 `fallbackModel` 默认值均为 `null`（未配置），**未配置时不会自动降级**，需在 DSH 设置页「协同编排 → 应急兜底模型」或配置文件 `$DSH_HOME/live-bridge-config.json` 里自行填写，且所选渠道与模型**必须存在于本机 DSH 模型目录中**——不在目录中时桥接端会放弃重试，并在返回中标注 `FALLBACK: 跳过兜底重试` 及具体原因。
+
+> 以下仅为填写**示例**，请替换为你本机 DSH 模型目录中的实际模型：
+>
+> ```json
+> { "fallbackEnabled": true, "fallbackProvider": "<provider>", "fallbackModel": "<model>", "fallbackReasoningEffort": "high" }
+> ```
+
+**哪些错误会触发 / 不会触发兜底**
+
+| 分类 (category) | 含义 (label) | 是否触发降级 |
+| --- | --- | --- |
+| `rate_limit` | 限流（429 / too many requests） | 触发 |
+| `quota` | 额度不足（402 / insufficient_quota / 余额不足 / 欠费） | 触发 |
+| `auth` | 凭证或鉴权失效（401 / 403 / invalid api key / 密钥过期） | 触发 |
+| `overloaded` | 服务过载（500/502/503/504/529 / overloaded / 模型繁忙） | 触发 |
+| `network` | 网络与上游异常（ECONNRESET / ETIMEDOUT / ENOTFOUND / socket hang up / fetch failed） | 触发 |
+| `model_unavailable` | 模型不可用（model not found / 已下线 / 渠道不可用） | 触发 |
+| `cancelled` | 用户取消 | 不触发 |
+| `context_overflow` | 上下文超长（context length exceeded） | 不触发 |
+| `content_refused` | 内容安全拒绝 | 不触发 |
+| `tool_failure` | 工具执行失败 | 不触发 |
+| `unknown` | 未分类错误（含空响应 / 流中断 / 任务自身业务错误） | 不触发 |
+
+判定以 DSH 结构化错误字段（`turn/end` 的 `reason.error.code` / `status`）优先，文案正则仅作兜底；无论哪一类，最多只重试 1 次、只在同一会话内、绝不新建会话。
+
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `defaultProvider` / `defaultModel` | `null` | 新建外包会话默认模型渠道与模型 ID（`null` 跟随 DSH 桌面端默认） |
@@ -261,6 +291,10 @@ node "<path-to-package>/mcp-server/wait.mjs" "<sessionId>" [maxMinutes]
 | `reportGroupByWorkspace` | `true` | 是否按工作区名称分子目录存放报告 |
 | `maxReportFiles` | `100` | 报告目录最多保留文件数（`10–2000`） |
 | `maxConvMapEntries` | `200` | 会话复用映射最多保留条数（`20–2000`） |
+| `fallbackEnabled` | `true` | 应急兜底开关：遇可降级的模型错误（限流/额度/鉴权/过载/网络/模型不可用）时自动降级重试一次 |
+| `fallbackProvider` | `null` | 兜底模型渠道 ID（仅应急降级时使用；`null` 表示未配置、不会降级，须从本机 DSH 模型目录中选择） |
+| `fallbackModel` | `null` | 兜底模型 ID（仅应急降级时使用；`null` 表示未配置、不会降级，须存在于本机 DSH 模型目录中） |
+| `fallbackReasoningEffort` | `high` | 兜底重试使用的推理强度 |
 
 #### 环境变量
 

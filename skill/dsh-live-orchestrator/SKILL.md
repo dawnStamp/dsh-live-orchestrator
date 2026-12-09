@@ -20,6 +20,8 @@ description: 当用户希望由当前 Antigravity 主模型担任编排大脑、
    * 同一 Antigravity 会话内，只要是同一项目的延续轮次（如“继续处理”“接着排查”“补修一下”“把代码提交并推送”），**优先调用 `dsh_resume(sessionId, ...)` 沿用前序 DSH 会话续写**以保留完整上下文；
    * 若上下文丢失了前序 `sessionId`（如被压缩或上轮超时），先调用 `dsh_status(sourceConversationId="<当前会话ID>")` 查回已关联的历史 DSH `sessionId` 再续写；
    * 即使调 `dsh_run`（带上 `sourceConversationId` 与 `cwd`），桥接端默认也会自动原地复用同目录最近的空闲关联会话；**仅当用户明确要求“新开一个 DSH 会话 / 不要沿用旧上下文”时，才传 `forceNewSession: true`**。
+4. **并行只用一个 DSH 会话，内部再拉子代理**：需要并行排查/处理多个方向时，**只开或续写【一个】DSH 会话**，并在任务单里要求该会话在会话内自己拉起 N 个子代理并行（各自限定范围、显式传 `provider`/`model`，由父会话汇总）。除用户明确要求外，**禁止传 `forceNewSession`，禁止按接口/模块拆成多个顶层 DSH 会话**。已实测：单个 DSH 会话可在 `run_code` 内用 `Promise.all` 调用 `subagent` 并行拉起多个子代理。
+5. **当前模型无法继续时按配置兜底，禁止自作主张换模型**：遇到 429、rate_limit、额度/余额不足、鉴权失败、服务过载等【当前模型无法继续执行】的错误时，以 DSH 桌面端设置页配置的「应急兜底模型」为准（可先用 `dsh_status` 查看是否已配置）。桥接端已自动兜底时（返回里带 `FALLBACK:` 标注）以桥接端结果为准，不要重复触发；若桥接端返回“跳过兜底”或兜底后仍失败，如实告知用户并请用户决定，禁止主模型自行挑选模型、禁止新开会话。仅当 `dsh_status` 显示已配置兜底、而桥接端版本较旧没有自动兜底时，才手动对同一个会话 `dsh_resume`，传 `dsh_status` 显示的兜底 provider / model / reasoningEffort 重试一次。
 
 ---
 

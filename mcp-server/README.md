@@ -16,6 +16,8 @@
   - 传入 `sessionId`：查询异步任务的实时进度、`STALLED` 状态或最终完成报告（支持 `waitMs` 0~60000ms 长轮询）。
 - `dsh_run`：向 DSH 桌面端派发开发、修改或只读排查任务，按 `<任务标题> <来源标识>:<sourceConversationId>` 命名并归入 `cwd` 对应工作区；默认在同 `sourceConversationId + cwd` 下自动复用最近空闲会话（传 `forceNewSession: true` 强开新会话）；支持 `accessMode`（`write` / `read-only`）、`agentPreset`、`provider` / `model`、`reasoningEffort`、`wait`、`stallTimeoutSec`、`inlineSummaryLimit`、`autoCreateWorkspace` 等参数。
 - `dsh_resume`：沿用已有 `sessionId` 原地续聊，用于继续跟进同一任务、回答 `NEED_INPUT` 疑问或按 Diff 意见修正。
+- **应急兜底模型**：`dsh_run` / `dsh_resume` 遇到使**当前模型无法继续执行**的错误时，桥接端按 DSH 设置页「协同编排 → 应急兜底模型」配置的渠道与模型，在**同一会话**内自动降级（绝不新建会话）重试**一次**；**未配置兜底则不会降级**（`fallbackProvider` / `fallbackModel` 默认均为 `null`，且所选模型须存在于本机 DSH 模型目录中，否则跳过重试并说明原因）。覆盖范围：限流（429）、额度不足（402）、鉴权失效（401/403）、服务过载（5xx/529）、网络与上游异常、模型不可用；用户取消、上下文超长、内容安全拒绝、工具执行失败与未分类错误均不触发。返回文本中的 `FALLBACK:` 标注会带出具体分类（如 `FALLBACK: [rate_limit] ...`），编排端看到该标注即代表本次为降级执行，不要再重复触发兜底。
+- **并行建议**：需要并行排查/处理多个方向时，请**只用一个 DSH 会话**，在会话内部拉起子代理并行，不要按接口/模块拆成多个顶层 DSH 会话。
 - `dsh_cancel`：取消 DSH 桌面端中运行中的指定会话轮次并释放写锁。
 
 ## 同步超时与宿主提醒

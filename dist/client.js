@@ -406,6 +406,12 @@ function fromForm(form, sticky) {
     defaultProvider: form.defaultProvider?.trim() ? form.defaultProvider.trim() : null,
     defaultModel: form.defaultModel?.trim() ? form.defaultModel.trim() : null,
     defaultReasoningEffort: form.defaultReasoningEffort ? form.defaultReasoningEffort : null,
+    fallbackEnabled: form.fallbackEnabled,
+    // 兜底渠道/模型留空即「未配置」（null，不自动降级），不再回填基线
+    fallbackProvider: form.fallbackProvider?.trim() ? form.fallbackProvider.trim() : null,
+    fallbackModel: form.fallbackModel?.trim() ? form.fallbackModel.trim() : null,
+    // 推理强度是必填枚举（无空选项），仅在意外为空时沿用基线
+    fallbackReasoningEffort: form.fallbackReasoningEffort || sticky.fallbackReasoningEffort,
     defaultAgentPreset: form.defaultAgentPreset.trim() || sticky.defaultAgentPreset,
     autoReuseSession: form.autoReuseSession,
     reuseMaxIdleMinutes: num(form.reuseMaxIdleMinutes, sticky.reuseMaxIdleMinutes),
@@ -566,6 +572,12 @@ function BridgeSettings() {
   const hasCatalog = Boolean(state?.models);
   const staleProvider = hasCatalog && Boolean(form?.defaultProvider) && !providers.some((g) => g.id === form?.defaultProvider);
   const staleModel = hasCatalog && Boolean(form?.defaultModel) && !modelOptions.some((model) => model.id === form?.defaultModel);
+  const fallbackModelOptions = (0, import_react2.useMemo)(() => {
+    if (!form?.fallbackProvider || !state?.models) return [];
+    return state.models.groups.find((g) => g.id === form.fallbackProvider)?.models ?? [];
+  }, [form?.fallbackProvider, state]);
+  const staleFallbackProvider = hasCatalog && Boolean(form?.fallbackProvider) && !providers.some((g) => g.id === form?.fallbackProvider);
+  const staleFallbackModel = hasCatalog && Boolean(form?.fallbackModel) && !fallbackModelOptions.some((model) => model.id === form?.fallbackModel);
   const reuseMinutes = Number(form?.reuseMaxIdleMinutes) || 0;
   const reuseLimitEnabled = reuseMinutes > 0;
   const stallSeconds = Number(form?.defaultStallTimeoutSec) || 0;
@@ -854,7 +866,69 @@ function BridgeSettings() {
       })),
       onChange: (next) => update("defaultAgentPreset", next)
     }
-  )), state.presetsError && /* @__PURE__ */ import_react2.default.createElement("p", { className: "lb-inline-alert lb-inline-alert-muted" }, state.presetsError), state.modelsError && /* @__PURE__ */ import_react2.default.createElement("p", { className: "lb-inline-alert lb-inline-alert-muted" }, "\u6A21\u578B\u76EE\u5F55\u8BFB\u53D6\u5931\u8D25\uFF1A", state.modelsError)), /* @__PURE__ */ import_react2.default.createElement(Group, { title: "\u4F1A\u8BDD\u590D\u7528\u4E0E\u6765\u6E90" }, /* @__PURE__ */ import_react2.default.createElement(Cell, { title: "\u81EA\u52A8\u590D\u7528\u7A7A\u95F2\u4F1A\u8BDD", note: "\u5173\u95ED\u540E\u6BCF\u6B21\u6D3E\u53D1\u90FD\u65B0\u5EFA\u4F1A\u8BDD" }, /* @__PURE__ */ import_react2.default.createElement(
+  )), state.presetsError && /* @__PURE__ */ import_react2.default.createElement("p", { className: "lb-inline-alert lb-inline-alert-muted" }, state.presetsError), state.modelsError && /* @__PURE__ */ import_react2.default.createElement("p", { className: "lb-inline-alert lb-inline-alert-muted" }, "\u6A21\u578B\u76EE\u5F55\u8BFB\u53D6\u5931\u8D25\uFF1A", state.modelsError)), /* @__PURE__ */ import_react2.default.createElement(Group, { title: "\u5E94\u6025\u515C\u5E95\u6A21\u578B" }, /* @__PURE__ */ import_react2.default.createElement(
+    Cell,
+    {
+      title: "\u989D\u5EA6/\u9650\u6D41\u5E94\u6025\u515C\u5E95",
+      note: "\u4EC5\u5728\u5F53\u524D\u6A21\u578B\u65E0\u6CD5\u7EE7\u7EED\uFF08\u989D\u5EA6/\u9650\u6D41/\u9274\u6743/\u8FC7\u8F7D/\u7F51\u7EDC\u7B49\uFF09\u65F6\u81EA\u52A8\u542F\u7528\uFF1B\u6B63\u5E38\u6267\u884C\u4ECD\u7528\u4E0A\u65B9\u300C\u9ED8\u8BA4\u6A21\u578B\u300D\uFF0C\u4E24\u8005\u4E92\u4E0D\u5F71\u54CD"
+    },
+    /* @__PURE__ */ import_react2.default.createElement(
+      Toggle,
+      {
+        checked: form.fallbackEnabled,
+        onChange: (next) => update("fallbackEnabled", next),
+        label: "\u989D\u5EA6/\u9650\u6D41\u5E94\u6025\u515C\u5E95"
+      }
+    )
+  ), !form.fallbackEnabled && /* @__PURE__ */ import_react2.default.createElement("p", { className: "lb-inline-alert lb-inline-alert-muted" }, "\u5F53\u524D\u672A\u542F\u7528\uFF1A\u906D\u9047\u989D\u5EA6/\u9650\u6D41/\u9274\u6743/\u8FC7\u8F7D/\u7F51\u7EDC\u7B49\u9519\u8BEF\u65F6\u4E0D\u4F1A\u81EA\u52A8\u964D\u7EA7\u3002"), /* @__PURE__ */ import_react2.default.createElement("p", { className: "lb-inline-alert lb-inline-alert-muted" }, "\u515C\u5E95\u6E20\u9053/\u6A21\u578B\u672A\u914D\u7F6E\u65F6\u4E0D\u4F1A\u81EA\u52A8\u964D\u7EA7\uFF0C\u8BF7\u9009\u62E9\u672C\u673A DSH \u6A21\u578B\u76EE\u5F55\u4E2D\u771F\u5B9E\u5B58\u5728\u7684\u6E20\u9053\u4E0E\u6A21\u578B"), /* @__PURE__ */ import_react2.default.createElement(Cell, { title: "\u515C\u5E95\u6A21\u578B\u6E20\u9053", note: "\u9ED8\u8BA4\u6A21\u578B\u65E0\u6CD5\u7EE7\u7EED\u65F6\u6539\u7528\u7684\u6E20\u9053" }, /* @__PURE__ */ import_react2.default.createElement(
+    IosSelect,
+    {
+      ariaLabel: "\u515C\u5E95\u6A21\u578B\u6E20\u9053",
+      value: form.fallbackProvider ?? "",
+      options: [
+        { value: "", label: "\u672A\u914D\u7F6E\uFF08\u4E0D\u81EA\u52A8\u964D\u7EA7\uFF09" },
+        ...staleFallbackProvider && form.fallbackProvider ? [{ value: form.fallbackProvider, label: `${form.fallbackProvider}\uFF08\u5F53\u524D\u4E0D\u53EF\u7528\uFF09`, invalid: true }] : [],
+        ...providers.map((group) => ({ value: group.id, label: `${group.name}\uFF08${group.id}\uFF09` }))
+      ],
+      onChange: (next) => {
+        if (!next) {
+          update("fallbackProvider", null);
+          update("fallbackModel", null);
+          return;
+        }
+        update("fallbackProvider", next);
+        update(
+          "fallbackModel",
+          state.models?.groups.find((group) => group.id === next)?.models[0]?.id ?? null
+        );
+      }
+    }
+  )), staleFallbackProvider && /* @__PURE__ */ import_react2.default.createElement("p", { className: "lb-inline-alert" }, "\u5E94\u6025\u515C\u5E95\u6A21\u578B\u6E20\u9053\u300C", form.fallbackProvider, "\u300D\u5DF2\u4E0D\u5728 DSH \u6A21\u578B\u76EE\u5F55\u4E2D\uFF0C\u5C06\u4E0D\u4F1A\u81EA\u52A8\u964D\u7EA7\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u3002"), /* @__PURE__ */ import_react2.default.createElement(Cell, { title: "\u515C\u5E95\u6267\u884C\u6A21\u578B", note: "\u964D\u7EA7\u540E\u7684\u63A8\u7406\u5F3A\u5EA6\u8DDF\u968F\u4E0B\u65B9\u8BBE\u7F6E" }, /* @__PURE__ */ import_react2.default.createElement(
+    IosSelect,
+    {
+      ariaLabel: "\u515C\u5E95\u6267\u884C\u6A21\u578B",
+      value: form.fallbackModel ?? "",
+      disabled: !form.fallbackProvider,
+      title: form.fallbackProvider ? void 0 : "\u8BF7\u5148\u9009\u62E9\u515C\u5E95\u6A21\u578B\u6E20\u9053",
+      options: [
+        { value: "", label: "\u672A\u914D\u7F6E\uFF08\u4E0D\u81EA\u52A8\u964D\u7EA7\uFF09" },
+        ...form.fallbackProvider && !staleFallbackProvider ? fallbackModelOptions.map((model) => ({ value: model.id, label: model.name || model.id })) : [],
+        ...staleFallbackModel && form.fallbackModel ? [{ value: form.fallbackModel, label: `${form.fallbackModel}\uFF08\u5F53\u524D\u4E0D\u53EF\u7528\uFF09`, invalid: true }] : []
+      ],
+      onChange: (next) => update("fallbackModel", next ? next : null)
+    }
+  )), !form.fallbackProvider && /* @__PURE__ */ import_react2.default.createElement("p", { className: "lb-inline-alert lb-inline-alert-muted" }, "\u5C1A\u672A\u9009\u62E9\u515C\u5E95\u6E20\u9053\uFF0C\u6682\u4E0D\u80FD\u9009\u62E9\u515C\u5E95\u6A21\u578B\uFF1B\u8BF7\u5148\u5728\u4E0A\u65B9\u300C\u515C\u5E95\u6A21\u578B\u6E20\u9053\u300D\u4E2D\u9009\u62E9\u3002"), staleFallbackModel && /* @__PURE__ */ import_react2.default.createElement("p", { className: "lb-inline-alert" }, "\u5E94\u6025\u515C\u5E95\u6A21\u578B\u300C", form.fallbackModel, "\u300D\u5DF2\u4E0D\u5728 DSH \u6A21\u578B\u76EE\u5F55\u4E2D\uFF0C\u5C06\u4E0D\u4F1A\u81EA\u52A8\u964D\u7EA7\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u3002"), /* @__PURE__ */ import_react2.default.createElement(Cell, { title: "\u515C\u5E95\u63A8\u7406\u5F3A\u5EA6", note: "\u4EC5\u964D\u7EA7\u5230\u515C\u5E95\u6A21\u578B\u65F6\u5957\u7528\uFF0C\u4E0D\u5F71\u54CD\u9ED8\u8BA4\u6A21\u578B" }, /* @__PURE__ */ import_react2.default.createElement(
+    IosSelect,
+    {
+      ariaLabel: "\u515C\u5E95\u63A8\u7406\u5F3A\u5EA6",
+      value: form.fallbackReasoningEffort,
+      options: REASONING_OPTIONS.filter((option) => option.value !== "").map((option) => ({
+        value: option.value,
+        label: option.label
+      })),
+      onChange: (next) => update("fallbackReasoningEffort", next)
+    }
+  ))), /* @__PURE__ */ import_react2.default.createElement(Group, { title: "\u4F1A\u8BDD\u590D\u7528\u4E0E\u6765\u6E90" }, /* @__PURE__ */ import_react2.default.createElement(Cell, { title: "\u81EA\u52A8\u590D\u7528\u7A7A\u95F2\u4F1A\u8BDD", note: "\u5173\u95ED\u540E\u6BCF\u6B21\u6D3E\u53D1\u90FD\u65B0\u5EFA\u4F1A\u8BDD" }, /* @__PURE__ */ import_react2.default.createElement(
     Toggle,
     {
       checked: form.autoReuseSession,
