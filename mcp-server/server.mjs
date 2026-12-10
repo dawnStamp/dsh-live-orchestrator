@@ -25,7 +25,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const SERVER_NAME = 'dsh-executor';
-const SERVER_VERSION = '1.0.3';
+const SERVER_VERSION = '1.0.4';
 const WAIT_SCRIPT_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'wait.mjs');
 const EXPLICIT_BRIDGE_URL = (process.env.DSH_LIVE_BRIDGE_URL || '').trim().replace(/\/+$/u, '');
 const FALLBACK_BRIDGE_URL = 'http://127.0.0.1:24810';
@@ -605,8 +605,10 @@ function describeFallbackConfig(health) {
   const enabled = src.fallbackEnabled === true || src.enabled === true;
   const provider = typeof src.fallbackProvider === 'string' ? src.fallbackProvider.trim() : typeof src.provider === 'string' ? src.provider.trim() : '';
   const model = typeof src.fallbackModel === 'string' ? src.fallbackModel.trim() : typeof src.model === 'string' ? src.model.trim() : '';
+  // 兜底推理强度允许为 null（跟随目标模型默认档位），此时只展示渠道，不得出现「（null）」
   const effortRaw = src.fallbackReasoningEffort ?? src.reasoningEffort;
-  const effort = typeof effortRaw === 'string' && effortRaw.trim() ? `（${effortRaw.trim()}）` : '';
+  const effortValue = typeof effortRaw === 'string' ? effortRaw.trim() : '';
+  const effort = effortValue ? `（${effortValue}）` : '（推理强度跟随模型默认）';
   // provider 与 model 必须同时配置才算可用；任一为空一律按「未配置」展示，避免出现半截渠道名
   if (!provider || !model) {
     return '未配置（请在设置页配置后方可自动降级）';

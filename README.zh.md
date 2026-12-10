@@ -23,7 +23,8 @@
   <a href="#架构总览">架构总览</a> &nbsp;·&nbsp;
   <a href="#实战工作流">实战工作流</a> &nbsp;·&nbsp;
   <a href="#参考手册">参考手册</a> &nbsp;·&nbsp;
-  <a href="#常见问题">常见问题</a>
+  <a href="#常见问题">常见问题</a> &nbsp;·&nbsp;
+  <a href="CHANGELOG.md">更新日志</a>
 </p>
 
 ---
@@ -38,9 +39,9 @@
 
 ```bash
 # 从 GitHub Releases 预构建包安装（兼容 Desktop 与 Web profile）
-dsh plugin --profile desktop add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.3/dsh-live-orchestrator-1.0.3.tgz
+dsh plugin --profile desktop add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.4/dsh-live-orchestrator-1.0.4.tgz
 # 若使用 DSH Web 端：
-dsh plugin --profile web add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.3/dsh-live-orchestrator-1.0.3.tgz
+dsh plugin --profile web add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.4/dsh-live-orchestrator-1.0.4.tgz
 
 # 或直接从 GitHub 源码仓库安装
 dsh plugin --profile desktop add github:dawnStamp/dsh-live-orchestrator
@@ -255,6 +256,8 @@ node "<path-to-package>/mcp-server/wait.mjs" "<sessionId>" [maxMinutes]
 > { "fallbackEnabled": true, "fallbackProvider": "<provider>", "fallbackModel": "<model>", "fallbackReasoningEffort": "high" }
 > ```
 
+**设置页选择器（v1.0.4 起）**：设置页把「默认模型渠道 + 模型 + 推理强度」与「兜底渠道 + 模型 + 推理强度」各合并为**一个选择器**——单触发器（一个按钮/输入框）打开弹窗后在弹窗内两级下钻：先选模型，再选该模型实际支持的思考等级。可选等级来自 DSH 实时模型目录的 `reasoning.efforts`，**不再写死档位**，切换模型后档位选项随之变化；所选模型若不支持思考等级，则保存 `null`，表示跟随该模型默认档位。
+
 **哪些错误会触发 / 不会触发兜底**
 
 | 分类 (category) | 含义 (label) | 是否触发降级 |
@@ -294,7 +297,7 @@ node "<path-to-package>/mcp-server/wait.mjs" "<sessionId>" [maxMinutes]
 | `fallbackEnabled` | `true` | 应急兜底开关：遇可降级的模型错误（限流/额度/鉴权/过载/网络/模型不可用）时自动降级重试一次 |
 | `fallbackProvider` | `null` | 兜底模型渠道 ID（仅应急降级时使用；`null` 表示未配置、不会降级，须从本机 DSH 模型目录中选择） |
 | `fallbackModel` | `null` | 兜底模型 ID（仅应急降级时使用；`null` 表示未配置、不会降级，须存在于本机 DSH 模型目录中） |
-| `fallbackReasoningEffort` | `high` | 兜底重试使用的推理强度 |
+| `fallbackReasoningEffort` | `high` | 兜底重试使用的推理强度；可为 `null`，表示跟随目标模型默认档位（用于不支持思考等级的兜底模型） |
 
 #### 环境变量
 

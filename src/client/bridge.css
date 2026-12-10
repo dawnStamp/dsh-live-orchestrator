@@ -7,7 +7,7 @@
 
 .lb-settings {
   /* 与 dsh-commit-message / dsh-usage 保持一致的统一字体栈；--dsh-font-family-text 仅作 CJK 回退 */
-  --lb-font: ui-monospace, SFMono-Regular, Menlo, Consolas, var(--dsh-font-family-text, "PingFang SC"), "PingFang SC", "Microsoft YaHei", monospace, sans-serif;
+  --lb-font: var(--dsh-font-family-text, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif);
   --lb-fg: var(--foreground, #0f172a);
   --lb-muted: var(--muted-foreground, #64748b);
   --lb-subtle: color-mix(in srgb, var(--lb-muted) 78%, transparent);
@@ -390,6 +390,374 @@
   white-space: normal;
   line-height: 1.45;
   word-break: break-word;
+}
+
+/* ==========================================================================
+   ModelPicker：单触发器 + 两级下钻弹窗（模型 → 推理等级）
+   高保真对齐 DSH 原生模型选择器：实心浮层、左缘齐平、右侧勾选、无边框顶部搜索
+   ========================================================================== */
+.lb-picker-trigger {
+  /* 比普通下拉略宽：容纳「模型名 档位」与可选失效徽标 */
+  width: 268px;
+  gap: 6px;
+}
+.lb-picker-trigger.lb-select-trigger-open {
+  border-color: color-mix(in srgb, var(--lb-fg, #0f172a) 26%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--lb-fg, #0f172a) 6%, transparent);
+}
+.lb-picker-trigger.lb-select-trigger-open .lb-select-chevron {
+  color: var(--lb-fg, #0f172a);
+}
+/* 触发器文案：模型名主色 + 思考等级柔和副色（对齐 DSH 原生） */
+.lb-picker-trigger .lb-select-value {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+}
+.lb-picker-trigger-model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--lb-fg, #0f172a);
+  font-weight: 500;
+}
+.lb-picker-trigger-effort {
+  flex-shrink: 1000;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--lb-muted, #64748b);
+  font-weight: 400;
+  font-size: 12.5px;
+}
+.lb-picker-badge-warn {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--lb-danger-border, rgba(220, 38, 38, 0.26));
+  background: var(--lb-danger-soft, rgba(220, 38, 38, 0.09));
+  color: var(--lb-danger, #dc2626);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+/* 浮层容器：使用实心背景避免背后设置卡片分隔线透出干扰 */
+.lb-picker-panel {
+  gap: 0;
+  padding: 5px;
+  overflow: hidden;
+  outline: none;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--lb-fg, #0f172a) 10%, transparent);
+  background: var(--lb-card, #ffffff);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: 0 10px 28px -6px rgba(15, 23, 42, 0.16), 0 2px 8px rgba(15, 23, 42, 0.06);
+}
+.lb-picker-panel-sub {
+  padding: 0;
+}
+.lb-picker-panel-up {
+  animation-name: lbMenuInUp;
+}
+
+/* 滚动区独立成块级容器：分组标题不再参与 flex 收缩，杜绝被压成 1~2px 残影 */
+.lb-picker-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 0;
+}
+.lb-picker-panel-sub .lb-picker-body {
+  padding: 4px 5px 5px;
+}
+/* 独立细滚动条，匹配 macOS / DSH 原生手感 */
+.lb-picker-body::-webkit-scrollbar {
+  width: 5px;
+}
+.lb-picker-body::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--lb-fg, #0f172a) 14%, transparent);
+}
+.lb-picker-body::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--lb-fg, #0f172a) 26%, transparent);
+}
+.lb-picker-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* 二级视图顶部单栏：模型视图内联返回图标+无边框搜索框；推理视图显示返回+标题 */
+.lb-picker-topbar {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 38px;
+  padding: 0 8px 0 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--lb-fg, #0f172a) 8%, transparent);
+}
+.lb-picker-topbar-effort {
+  height: 34px;
+  padding: 0 10px 0 5px;
+  justify-content: space-between;
+}
+.lb-picker-back-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--lb-muted, #64748b);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.lb-picker-back-icon:hover {
+  background: color-mix(in srgb, var(--lb-fg, #0f172a) 6%, transparent);
+  color: var(--lb-fg, #0f172a);
+}
+.lb-picker-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--lb-fg, #0f172a);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+.lb-picker-search-input::placeholder {
+  color: var(--lb-subtle, var(--lb-muted, #64748b));
+}
+.lb-picker-search-input::-webkit-search-decoration,
+.lb-picker-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+.lb-picker-clear-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--lb-muted, #64748b);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.lb-picker-clear-icon:hover {
+  background: color-mix(in srgb, var(--lb-fg, #0f172a) 8%, transparent);
+  color: var(--lb-fg, #0f172a);
+}
+.lb-picker-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 6px 3px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--lb-muted, #64748b);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.lb-picker-back:hover {
+  background: color-mix(in srgb, var(--lb-fg, #0f172a) 6%, transparent);
+  color: var(--lb-fg, #0f172a);
+}
+.lb-picker-topbar-title {
+  color: var(--lb-subtle, var(--lb-muted, #64748b));
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* 顶部失效告警条：醒目但不喧宾夺主 */
+.lb-picker-alert {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0 0 4px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--lb-danger-border, rgba(220, 38, 38, 0.26));
+  background: var(--lb-danger-soft, rgba(220, 38, 38, 0.09));
+  color: var(--lb-danger, #dc2626);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.lb-picker-panel-sub .lb-picker-alert {
+  margin: 6px 6px 2px;
+}
+.lb-picker-alert-title {
+  font-weight: 600;
+}
+.lb-picker-alert-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+  color: var(--lb-muted, #64748b);
+}
+
+/* 重置项与供应商分组之间的细分隔线 */
+.lb-picker-sep {
+  height: 1px;
+  margin: 4px 8px;
+  background: color-mix(in srgb, var(--lb-fg, #0f172a) 7%, transparent);
+}
+
+/* 渠道分组标题：与选项正文 10px 左缘齐平，柔和轻字重 */
+.lb-picker-group-title {
+  flex: 0 0 auto;
+  display: block;
+  padding: 8px 10px 3px;
+  color: var(--lb-subtle, var(--lb-muted, #64748b));
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lb-picker-group-title:first-child {
+  padding-top: 4px;
+}
+
+/* 选项行：紧凑 32px 单行高度、左缘 10px 齐平、勾选图标置右 */
+.lb-picker-row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  color: var(--lb-fg, #0f172a);
+  line-height: 18px;
+  transition: background-color 0.1s ease;
+}
+.lb-picker-row-active {
+  background: color-mix(in srgb, var(--lb-fg, #0f172a) 6%, transparent);
+}
+/* 与 DSH 原生一致：选中态不铺彩底，靠右侧勾选与微调字重区分 */
+.lb-picker-row-selected {
+  background: transparent;
+  color: var(--lb-fg, #0f172a);
+}
+.lb-picker-row-selected .lb-picker-row-title {
+  font-weight: 500;
+}
+.lb-picker-row-selected.lb-picker-row-active {
+  background: color-mix(in srgb, var(--lb-fg, #0f172a) 6%, transparent);
+}
+/* 禁用（如未选具体模型时的「推理等级」）：半透明且不响应悬停高亮 */
+.lb-picker-row-disabled {
+  opacity: 0.45;
+  cursor: default;
+  pointer-events: none;
+}
+.lb-picker-row-reset .lb-picker-row-title {
+  color: var(--lb-fg, #0f172a);
+}
+.lb-picker-check {
+  flex: 0 0 auto;
+  color: var(--lb-fg, #0f172a);
+  opacity: 0.85;
+}
+.lb-picker-row-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.lb-picker-row-title {
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lb-picker-row-desc {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--lb-subtle, var(--lb-muted, #64748b));
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lb-picker-row-chevron {
+  flex-shrink: 0;
+  color: var(--lb-subtle, var(--lb-muted, #64748b));
+}
+/* root 视图入口行：左标签 + 右当前值（弱化色）+ 右箭头，对齐 DSH 图二 */
+.lb-picker-root-row {
+  min-height: 34px;
+  padding: 6px 10px;
+}
+.lb-picker-root-row .lb-picker-row-body {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.lb-picker-root-row .lb-picker-row-title {
+  flex: 0 0 auto;
+  font-weight: 400;
+}
+.lb-picker-root-row .lb-picker-row-desc {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: right;
+  font-size: 12.5px;
+  color: var(--lb-muted, #64748b);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lb-picker-root-effort {
+  display: flex;
+  flex-direction: column;
+}
+.lb-picker-row-hint {
+  padding: 1px 10px 4px;
+  color: var(--lb-subtle, var(--lb-muted, #64748b));
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+/* 空态：目录不可用 / 无模型 / 无档位 */
+.lb-picker-empty {
+  margin: 0;
+  padding: 16px 10px;
+  text-align: center;
+  color: var(--lb-subtle, var(--lb-muted, #64748b));
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 /* ==========================================================================

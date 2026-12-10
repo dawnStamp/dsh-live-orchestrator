@@ -23,7 +23,8 @@
   <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
   <a href="#workflows">Workflows</a> &nbsp;·&nbsp;
   <a href="#reference">Reference</a> &nbsp;·&nbsp;
-  <a href="#troubleshooting">Troubleshooting</a>
+  <a href="#troubleshooting">Troubleshooting</a> &nbsp;·&nbsp;
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 ---
@@ -38,9 +39,9 @@ Search for **`dsh-live-orchestrator`** in the **DSH Plugin Market (`dsh-market`)
 
 ```bash
 # Install prebuilt tarball from GitHub Releases (Desktop or Web profile)
-dsh plugin --profile desktop add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.3/dsh-live-orchestrator-1.0.3.tgz
+dsh plugin --profile desktop add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.4/dsh-live-orchestrator-1.0.4.tgz
 # or for DSH Web:
-dsh plugin --profile web add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.3/dsh-live-orchestrator-1.0.3.tgz
+dsh plugin --profile web add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.4/dsh-live-orchestrator-1.0.4.tgz
 
 # Or install directly from GitHub source
 dsh plugin --profile desktop add github:dawnStamp/dsh-live-orchestrator
@@ -255,6 +256,8 @@ Polls `GET /status?waitMs=30000` until the task reaches `DONE`, `NEED_INPUT`, `S
 > { "fallbackEnabled": true, "fallbackProvider": "<provider>", "fallbackModel": "<model>", "fallbackReasoningEffort": "high" }
 > ```
 
+**Settings selectors (v1.0.4 onward).** The Settings page merges "default provider + model + reasoning effort" and "fallback provider + model + reasoning effort" into **one selector each** — a single trigger (button / input) opens a dialog with two-level drill-down: pick the model first, then pick a thinking level that model actually supports. The available levels come from the DSH live model catalog's `reasoning.efforts` and are **no longer hardcoded**, so the options follow the selected model; when the selected model does not support thinking levels, the effort is stored as `null`, meaning follow that model's default level.
+
 **Which errors trigger the fallback**
 
 | Category | Meaning | Triggers fallback |
@@ -294,7 +297,7 @@ Classification prefers DSH's structured error fields (`reason.error.code` / `sta
 | `fallbackEnabled` | `true` | Emergency fallback: auto-retry once on fallbackable model failures (rate limit / quota / auth / overloaded / network / model unavailable) |
 | `fallbackProvider` | `null` | Fallback provider ID used only for the emergency retry (`null` = not configured, nothing degrades; must be picked from your local DSH model catalog) |
 | `fallbackModel` | `null` | Fallback model ID used only for the emergency retry (`null` = not configured, nothing degrades; must exist in your local DSH model catalog) |
-| `fallbackReasoningEffort` | `high` | Reasoning effort for the emergency retry |
+| `fallbackReasoningEffort` | `high` | Reasoning effort for the emergency retry; may be `null` to follow the target model's default level (for fallback models that do not support thinking levels) |
 
 #### Environment Variables
 

@@ -1,5 +1,5 @@
 /**
- * dsh-executor 后台等待脚本（v1.0.3，零外部依赖，纯 Node.js ESM）
+ * dsh-executor 后台等待脚本（v1.0.4，零外部依赖，纯 Node.js ESM）
  *
  * 作用：配合 Antigravity 的 `run_command` 后台任务自动唤醒机制，解决长任务场景下
  * “既不阻塞 MCP、又不让主模型反复调 dsh_status 轮询烧额度”的矛盾：
@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const WAIT_SCRIPT_VERSION = '1.0.3';
+const WAIT_SCRIPT_VERSION = '1.0.4';
 const EXPLICIT_BRIDGE_URL = (process.env.DSH_LIVE_BRIDGE_URL || '').trim().replace(/\/+$/u, '');
 const FALLBACK_BRIDGE_URL = 'http://127.0.0.1:24810';
 

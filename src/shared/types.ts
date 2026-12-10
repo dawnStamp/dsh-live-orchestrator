@@ -2,6 +2,9 @@
 
 export type AccessMode = "write" | "read-only";
 
+/** 思考等级枚举；具体模型实际支持哪些档位以 ModelEntry.reasoning.efforts 为准，不得写死全集 */
+export type ReasoningEffort = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
 /** 可配置字段全集；`null` 表示「跟随 DSH 桌面端默认」。 */
 export interface BridgeConfig {
   defaultProvider: string | null;
@@ -11,15 +14,18 @@ export interface BridgeConfig {
    * 应急兜底：仅在首轮结果是「当前模型无法继续」的失败（限流/额度/鉴权/过载/网络/模型不可用）时，
    * 于同一会话内改用兜底模型续写一次。与 defaultProvider/defaultModel/defaultReasoningEffort
    * 相互独立，正常执行始终走「默认模型」。
-   * fallbackProvider / fallbackModel 默认 null，未配置时不自动降级；
-   * fallbackReasoningEffort 为必填枚举，无「跟随默认」取值。
+   * fallbackProvider / fallbackModel 默认 null，未配置时不自动降级。
    */
   fallbackEnabled: boolean;
   /** 兜底渠道；默认 null，未配置时不自动降级 */
   fallbackProvider: string | null;
   /** 兜底模型；默认 null，未配置时不自动降级 */
   fallbackModel: string | null;
-  fallbackReasoningEffort: string;
+  /**
+   * 兜底推理强度，默认 'high'；仅当所选兜底模型不支持思考等级时允许 null
+   * （此时不传等级，由模型自身默认行为决定），不存在「跟随默认」取值。
+   */
+  fallbackReasoningEffort: ReasoningEffort | null;
   defaultAgentPreset: string;
   autoReuseSession: boolean;
   reuseMaxIdleMinutes: number;
@@ -48,11 +54,24 @@ export interface BridgeConfig {
 /** 单个字段的取值来源：UI 持久化 > cordis.patch.yml > 代码内置默认。 */
 export type ConfigSource = "ui" | "patch" | "default";
 
+export interface ReasoningEffortOption {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+/** 模型对应的思考等级元数据，由 DSH modelCatalog 原样透传 */
+export interface ModelReasoning {
+  efforts: ReasoningEffortOption[];
+  defaultEffort?: string;
+}
+
 export interface ModelEntry {
   id: string;
   name: string;
   description?: string;
   badge?: string;
+  reasoning?: ModelReasoning;
 }
 
 export interface ModelGroup {

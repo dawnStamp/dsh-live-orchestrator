@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api.ts";
 import { IosSelect } from "./IosSelect.tsx";
+import { ModelPicker } from "./ModelPicker.tsx";
 import type {
   AccessMode,
   BridgeConfig,
@@ -8,18 +9,6 @@ import type {
   HostInstallRow,
   UiState,
 } from "../shared/types.ts";
-
-/** 推理强度档位与「跟随默认」选项保持一致的展示顺序 */
-const REASONING_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: "", label: "跟随模型默认" },
-  { value: "off", label: "off（关闭思考）" },
-  { value: "minimal", label: "minimal" },
-  { value: "low", label: "low" },
-  { value: "medium", label: "medium" },
-  { value: "high", label: "high" },
-  { value: "xhigh", label: "xhigh" },
-  { value: "max", label: "max" },
-];
 
 /**
  * DSH 内置四预设的展示名（与 DSH 客户端 i18n 及后端 BUILTIN_AGENT_PRESETS 一致）。
@@ -101,8 +90,8 @@ function fromForm(form: FormValue, sticky: BridgeConfig): BridgeConfig {
     // 兜底渠道/模型留空即「未配置」（null，不自动降级），不再回填基线
     fallbackProvider: form.fallbackProvider?.trim() ? form.fallbackProvider.trim() : null,
     fallbackModel: form.fallbackModel?.trim() ? form.fallbackModel.trim() : null,
-    // 推理强度是必填枚举（无空选项），仅在意外为空时沿用基线
-    fallbackReasoningEffort: form.fallbackReasoningEffort || sticky.fallbackReasoningEffort,
+    // 兜底推理强度：空串/未选即 null（仅当前模型不支持思考等级时允许）；不给任何隐式回填，避免保存出用户没选过的档位
+    fallbackReasoningEffort: form.fallbackReasoningEffort ? form.fallbackReasoningEffort : null,
     defaultAgentPreset: form.defaultAgentPreset.trim() || sticky.defaultAgentPreset,
     autoReuseSession: form.autoReuseSession,
     reuseMaxIdleMinutes: num(form.reuseMaxIdleMinutes, sticky.reuseMaxIdleMinutes),
@@ -309,31 +298,12 @@ export function BridgeSettings() {
     setNotice("");
   };
 
-  const providers = state?.models?.groups ?? [];
-
-  const modelOptions = useMemo(() => {
-    if (!form?.defaultProvider || !state?.models) return [];
-    return state.models.groups.find((g) => g.id === form.defaultProvider)?.models ?? [];
-  }, [form?.defaultProvider, state]);
-
-  /** 目录读取成功才做失效判定：目录故障时不能把有效配置误标成不可用 */
-  const hasCatalog = Boolean(state?.models);
-  const staleProvider =
-    hasCatalog && Boolean(form?.defaultProvider) && !providers.some((g) => g.id === form?.defaultProvider);
-  const staleModel =
-    hasCatalog && Boolean(form?.defaultModel) && !modelOptions.some((model) => model.id === form?.defaultModel);
-
-  /** 兜底渠道的模型列表（与默认模型完全独立，互不联动） */
-  const fallbackModelOptions = useMemo(() => {
-    if (!form?.fallbackProvider || !state?.models) return [];
-    return state.models.groups.find((g) => g.id === form.fallbackProvider)?.models ?? [];
-  }, [form?.fallbackProvider, state]);
-
-  // 兜底渠道/模型允许 null（未配置），未配置不算失效；只判「已配置但目录里没有」
-  const staleFallbackProvider =
-    hasCatalog && Boolean(form?.fallbackProvider) && !providers.some((g) => g.id === form?.fallbackProvider);
-  const staleFallbackModel =
-    hasCatalog && Boolean(form?.fallbackModel) && !fallbackModelOptions.some((model) => model.id === form?.fallbackModel);
+  /**
+   * 目录读取成功才让 ModelPicker 做失效判定，避免目录故障时把有效配置误标成不可用。
+   * 默认与兜底两套配置由 ModelPicker 内部各自判定，失效原因统一走它的告警条。
+   */
+  const catalog = state?.models ?? null;
+  const catalogError = catalog ? null : state?.modelsError ?? null;
 
   // 复用有效期 / 卡死熔断都以「0 = 不限制」为底层语义，这里换算成开关状态供 UI 使用
   const reuseMinutes = Number(form?.reuseMaxIdleMinutes) || 0;
@@ -646,69 +616,26 @@ export function BridgeSettings() {
       )}
       <Group title="执行模型与预设">
         <Cell
-          title="默认模型渠道"
+          title="默认执行模型"
           note={
             state.desktopDefaultModel
-              ? `仅新建会话生效 · 当前默认 ${state.desktopDefaultModel.provider}/${state.desktopDefaultModel.model}`
-              : "仅新建会话生效"
+              ? `仅新建会话生效 · 当前 DSH 默认 ${state.desktopDefaultModel.provider}/${state.desktopDefaultModel.model}；续聊沿用会话当前模型`
+              : "仅新建会话生效 · 当前 DSH 默认 未探测到；续聊沿用会话当前模型"
           }
         >
-          <IosSelect
-            ariaLabel="默认模型渠道"
-            value={form.defaultProvider ?? ""}
-            options={[
-              { value: "", label: "跟随 DSH 默认" },
-              ...(staleProvider
-                ? [{ value: form.defaultProvider ?? "", label: `${form.defaultProvider}（当前不可用）`, invalid: true }]
-                : []),
-              ...providers.map((group) => ({ value: group.id, label: `${group.name}（${group.id}）` })),
-            ]}
+          <ModelPicker
+            mode="default"
+            catalog={catalog}
+            catalogError={catalogError}
+            provider={form.defaultProvider}
+            model={form.defaultModel}
+            effort={form.defaultReasoningEffort}
+            desktopDefault={state.desktopDefaultModel}
             onChange={(next) => {
-              update("defaultProvider", next);
-              update("defaultModel", "");
+              update("defaultProvider", next.provider);
+              update("defaultModel", next.model);
+              update("defaultReasoningEffort", next.reasoningEffort);
             }}
-          />
-        </Cell>
-        {staleProvider && (
-          <p className="lb-inline-alert">
-            渠道「{form.defaultProvider}」已不在 DSH 模型目录中，新建会话会回退桌面端默认模型，请重新选择。
-          </p>
-        )}
-        <Cell title="默认执行模型" note="续聊沿用会话当前模型">
-          {modelOptions.length > 0 || staleModel ? (
-            <IosSelect
-              ariaLabel="默认执行模型"
-              value={form.defaultModel ?? ""}
-              options={[
-                { value: "", label: "跟随 DSH 默认" },
-                ...(staleModel
-                  ? [{ value: form.defaultModel ?? "", label: `${form.defaultModel}（当前不可用）`, invalid: true }]
-                  : []),
-                ...modelOptions.map((model) => ({ value: model.id, label: model.name || model.id })),
-              ]}
-              onChange={(next) => update("defaultModel", next)}
-            />
-          ) : (
-            <input
-              className="lb-input-select-width"
-              value={form.defaultModel ?? ""}
-              placeholder="留空 = 跟随 DSH 默认"
-              maxLength={200}
-              onChange={(event) => update("defaultModel", event.target.value)}
-            />
-          )}
-        </Cell>
-        {staleModel && (
-          <p className="lb-inline-alert">
-            模型「{form.defaultModel}」已不在 DSH 模型目录中，新建会话会回退桌面端默认模型，请重新选择。
-          </p>
-        )}
-        <Cell title="默认推理强度" note="仅新建会话时套用">
-          <IosSelect
-            ariaLabel="默认推理强度"
-            value={form.defaultReasoningEffort ?? ""}
-            options={REASONING_OPTIONS.map((option) => ({ value: option.value, label: option.label }))}
-            onChange={(next) => update("defaultReasoningEffort", next)}
           />
         </Cell>
         <Cell title="默认 Agent 预设" note={state.presetsDefaultId ? `DSH 当前默认：${state.presetsDefaultId}` : undefined}>
@@ -743,76 +670,20 @@ export function BridgeSettings() {
         <p className="lb-inline-alert lb-inline-alert-muted">
           兜底渠道/模型未配置时不会自动降级，请选择本机 DSH 模型目录中真实存在的渠道与模型
         </p>
-        <Cell title="兜底模型渠道" note="默认模型无法继续时改用的渠道">
-          <IosSelect
-            ariaLabel="兜底模型渠道"
-            value={form.fallbackProvider ?? ""}
-            options={[
-              { value: "", label: "未配置（不自动降级）" },
-              ...(staleFallbackProvider && form.fallbackProvider
-                ? [{ value: form.fallbackProvider, label: `${form.fallbackProvider}（当前不可用）`, invalid: true }]
-                : []),
-              ...providers.map((group) => ({ value: group.id, label: `${group.name}（${group.id}）` })),
-            ]}
+        {/* 渠道 / 模型 / 推理等级合并为单触发器两级下钻；失效项由 ModelPicker 的告警条提示 */}
+        <Cell title="应急兜底模型" note="默认模型无法继续时改用的渠道 / 模型 / 推理等级；下拉里选「未配置」即清空">
+          <ModelPicker
+            mode="fallback"
+            catalog={catalog}
+            catalogError={catalogError}
+            provider={form.fallbackProvider}
+            model={form.fallbackModel}
+            effort={form.fallbackReasoningEffort}
             onChange={(next) => {
-              if (!next) {
-                // 切到「未配置」：渠道与模型一并清空，避免留下指向旧渠道的孤儿模型
-                update("fallbackProvider", null);
-                update("fallbackModel", null);
-                return;
-              }
-              update("fallbackProvider", next);
-              // 渠道变化后旧模型必然不匹配：直接选中新渠道的第一个可用模型
-              update(
-                "fallbackModel",
-                state.models?.groups.find((group) => group.id === next)?.models[0]?.id ?? null,
-              );
+              update("fallbackProvider", next.provider);
+              update("fallbackModel", next.model);
+              update("fallbackReasoningEffort", next.reasoningEffort);
             }}
-          />
-        </Cell>
-        {staleFallbackProvider && (
-          <p className="lb-inline-alert">
-            应急兜底模型渠道「{form.fallbackProvider}」已不在 DSH 模型目录中，将不会自动降级，请重新选择。
-          </p>
-        )}
-        <Cell title="兜底执行模型" note="降级后的推理强度跟随下方设置">
-          {/* 渠道未配置时禁用，避免选出无渠道可归属的模型 */}
-          <IosSelect
-            ariaLabel="兜底执行模型"
-            value={form.fallbackModel ?? ""}
-            disabled={!form.fallbackProvider}
-            title={form.fallbackProvider ? undefined : "请先选择兜底模型渠道"}
-            options={[
-              { value: "", label: "未配置（不自动降级）" },
-              ...(form.fallbackProvider && !staleFallbackProvider
-                ? fallbackModelOptions.map((model) => ({ value: model.id, label: model.name || model.id }))
-                : []),
-              ...(staleFallbackModel && form.fallbackModel
-                ? [{ value: form.fallbackModel, label: `${form.fallbackModel}（当前不可用）`, invalid: true }]
-                : []),
-            ]}
-            onChange={(next) => update("fallbackModel", next ? next : null)}
-          />
-        </Cell>
-        {!form.fallbackProvider && (
-          <p className="lb-inline-alert lb-inline-alert-muted">
-            尚未选择兜底渠道，暂不能选择兜底模型；请先在上方「兜底模型渠道」中选择。
-          </p>
-        )}
-        {staleFallbackModel && (
-          <p className="lb-inline-alert">
-            应急兜底模型「{form.fallbackModel}」已不在 DSH 模型目录中，将不会自动降级，请重新选择。
-          </p>
-        )}
-        <Cell title="兜底推理强度" note="仅降级到兜底模型时套用，不影响默认模型">
-          <IosSelect
-            ariaLabel="兜底推理强度"
-            value={form.fallbackReasoningEffort}
-            options={REASONING_OPTIONS.filter((option) => option.value !== "").map((option) => ({
-              value: option.value,
-              label: option.label,
-            }))}
-            onChange={(next) => update("fallbackReasoningEffort", next)}
           />
         </Cell>
       </Group>

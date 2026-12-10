@@ -1,6 +1,6 @@
 {
   "name": "dsh-live-orchestrator",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Orchestrate local DeepSeek Harness (DSH) Desktop as a live worker from Antigravity, Codex, or any MCP host. · 让 Antigravity、Codex 等外部编排端实时调度本机 DSH 桌面端干活：精准归属工作区、实时可见、随时接管。",
   "icon": "./assets/icon-180.png",
   "author": "dawnStamp",
@@ -46,6 +46,7 @@
     "cordis.patch.yml",
     "README.md",
     "README.zh.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "engines": {
