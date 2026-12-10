@@ -1030,6 +1030,11 @@
   to { opacity: 1; transform: translateY(0); }
 }
 /* 成功提示 3.2s 后平滑淡出收起（错误提示不自动消失） */
+.lb-header .lb-banner {
+  margin-top: 2px;
+  padding: 8px 12px;
+  overflow: hidden;
+}
 .lb-banner-ok {
   border-color: color-mix(in srgb, var(--lb-ok) 30%, transparent);
   background: color-mix(in srgb, var(--lb-ok) 10%, transparent);

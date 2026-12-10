@@ -86,12 +86,6 @@ function fromForm(form: FormValue, sticky: BridgeConfig): BridgeConfig {
     defaultProvider: form.defaultProvider?.trim() ? form.defaultProvider.trim() : null,
     defaultModel: form.defaultModel?.trim() ? form.defaultModel.trim() : null,
     defaultReasoningEffort: form.defaultReasoningEffort ? form.defaultReasoningEffort : null,
-    fallbackEnabled: form.fallbackEnabled,
-    // 兜底渠道/模型留空即「未配置」（null，不自动降级），不再回填基线
-    fallbackProvider: form.fallbackProvider?.trim() ? form.fallbackProvider.trim() : null,
-    fallbackModel: form.fallbackModel?.trim() ? form.fallbackModel.trim() : null,
-    // 兜底推理强度：空串/未选即 null（仅当前模型不支持思考等级时允许）；不给任何隐式回填，避免保存出用户没选过的档位
-    fallbackReasoningEffort: form.fallbackReasoningEffort ? form.fallbackReasoningEffort : null,
     defaultAgentPreset: form.defaultAgentPreset.trim() || sticky.defaultAgentPreset,
     autoReuseSession: form.autoReuseSession,
     reuseMaxIdleMinutes: num(form.reuseMaxIdleMinutes, sticky.reuseMaxIdleMinutes),
@@ -109,6 +103,12 @@ function fromForm(form: FormValue, sticky: BridgeConfig): BridgeConfig {
     maxReportFiles: num(form.maxReportFiles, sticky.maxReportFiles),
     maxConvMapEntries: num(form.maxConvMapEntries, sticky.maxConvMapEntries),
     clientTimeZone: form.clientTimeZone.trim() || sticky.clientTimeZone,
+    fallbackEnabled: form.fallbackEnabled,
+    // 兜底渠道/模型留空即「未配置」（null，不自动降级），不再回填基线
+    fallbackProvider: form.fallbackProvider?.trim() ? form.fallbackProvider.trim() : null,
+    fallbackModel: form.fallbackModel?.trim() ? form.fallbackModel.trim() : null,
+    // 兜底推理强度：空串/未选即 null（仅当前模型不支持思考等级时允许）；不给任何隐式回填，避免保存出用户没选过的档位
+    fallbackReasoningEffort: form.fallbackReasoningEffort ? form.fallbackReasoningEffort : null,
   };
 }
 
@@ -354,10 +354,10 @@ export function BridgeSettings() {
       : [base, fileName].join(pathSep);
   }, [form?.reportFileNameTemplate, form?.reportGroupByWorkspace, effectiveReportDir, pathSep]);
 
-  /** 是否有未保存修改（比较归一化后的配置与已保存基线） */
+  /** 是否有未保存修改（按字段逐键严格比较，不受属性顺序影响） */
   const dirty = useMemo(() => {
     if (!form || !sticky) return false;
-    return JSON.stringify(fromForm(form, sticky)) !== JSON.stringify(sticky);
+    return !isSameConfig(fromForm(form, sticky), sticky);
   }, [form, sticky]);
 
   const save = async () => {
@@ -564,6 +564,21 @@ export function BridgeSettings() {
           </div>
         </div>
         <p className="lb-header-sub">管理外部编排端调用本机 DSH 的执行模型、会话复用与报告策略，保存后即时生效。</p>
+        {error && (
+          <p className="lb-banner lb-banner-danger" role="alert">
+            <span className="lb-banner-text">{error}</span>
+          </p>
+        )}
+        {notice && (
+          <p className="lb-banner lb-banner-ok" role="status" key={`notice-${noticeKey}`}>
+            <span className="lb-banner-icon" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="m3 8.4 3.2 3.2L13 4.8" />
+              </svg>
+            </span>
+            <span className="lb-banner-text">{notice}</span>
+          </p>
+        )}
       </header>
 
       {state.dsh.versionNotice && <p className="lb-banner"><span className="lb-banner-text">{state.dsh.versionNotice}</span></p>}
@@ -992,22 +1007,20 @@ export function BridgeSettings() {
         配置文件 {state.configFile.path} · 监听端口由插件 cordis.patch.yml 管理，此处仅展示。
       </p>
       </div>
-
-      {error && (
-        <p className="lb-banner lb-banner-danger" role="alert">
-          <span className="lb-banner-text">{error}</span>
-        </p>
-      )}
-      {notice && (
-        <p className="lb-banner lb-banner-ok" role="status" key={`notice-${noticeKey}`}>
-          <span className="lb-banner-icon" aria-hidden="true">
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <path d="m3 8.4 3.2 3.2L13 4.8" />
-            </svg>
-          </span>
-          <span className="lb-banner-text">{notice}</span>
-        </p>
-      )}
     </div>
   );
+}
+
+/**
+ * 与属性插入顺序无关的配置浅比较：
+ * 避免后端 DEFAULT_CONFIG 与前端 fromForm() 键序不同导致 JSON.stringify 恒不等、保存按钮常亮。
+ */
+function isSameConfig(a: BridgeConfig, b: BridgeConfig): boolean {
+  const keysA = Object.keys(a) as Array<keyof BridgeConfig>;
+  const keysB = Object.keys(b) as Array<keyof BridgeConfig>;
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.is(a[key], b[key])) return false;
+  }
+  return true;
 }
