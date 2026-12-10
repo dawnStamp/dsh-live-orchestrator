@@ -10,17 +10,21 @@
   - `lib/index.js`（`BRIDGE_VERSION`）
   - `mcp-server/server.mjs`（`SERVER_VERSION`）
   - `mcp-server/wait.mjs`（`WAIT_SCRIPT_VERSION` 及头注释）
-  - `README.md`、`README.zh.md`（GitHub Release `.tgz` 下载链接）
+  - `README.md`、`README.zh.md`（已统一使用固定 `releases/latest/download/dsh-live-orchestrator.tgz` 链接，常规升版无需手工修改下载链接）
   - `CHANGELOG.md`
 
-## 2. 推送新版本号必须同步打 Tag 触发 GitHub 打包发布
+## 2. 版本号与 Git Tag 同步维护及自动发版契约
 
-- 当用户要求提交并推送新版本到 GitHub 时，**推送主分支后必须同步创建并推送与 `package.json` 版本号严格一致的 annotated tag**（格式 `vX.Y.Z`，例如 `v1.0.4`）：
+- **版本号与 Git Tag（`vX.Y.Z`）严格一一绑定、同步维护**：每次版本变更（`major` / `minor` / `patch`）在修改 `package.json` 等版本清单时，必须把创建并推送对应 `vX.Y.Z` annotated tag 视为同一次发布流程的必要组成部分，绝不遗漏。
+- 当用户要求提交并推送新版本到 GitHub 时，**推送主分支后必须同步创建并推送与 `package.json` 版本号严格一致的 annotated tag**（格式 `vX.Y.Z`，例如 `v1.0.5`）：
   ```bash
   git tag -a vX.Y.Z -m "vX.Y.Z：简明中文更新摘要"
   git push origin vX.Y.Z
   ```
-- 推送 `v*` tag 会自动触发 `.github/workflows/release.yml` 流水线（执行 `typecheck` → `build` → `npm pack` → 上传 `dsh-live-orchestrator-X.Y.Z.tgz` 到 GitHub Releases），确保每个发布版本在 GitHub 上都有对应的预构建安装包。
+- **DSH 插件市场（`dshmarket`）自动更新检测的硬性契约**：
+  1. 最新 GitHub Release 的 Tag 必须严格匹配标准三段式版本号 `vX.Y.Z`（例如 `v1.0.5`），且与该 Tag 对应提交下 `package.json` 中的 `version`（如 `1.0.5`）完全一致；
+  2. 每次发版通过推送该 Tag 自动触发 `.github/workflows/release.yml` 流水线（执行 `typecheck` → `build` → `npm pack`），并**同时上传带版本号的 `dsh-live-orchestrator-X.Y.Z.tgz` 与无版本号固定文件名的 `dsh-live-orchestrator.tgz`** 到 GitHub Releases；
+  3. 满足以上两点后，`dshmarket` 客户端会自动追踪 `releases/latest` 跳转的 Tag 与 `package.json` 版本号，比对后向已安装用户弹出更新提醒，且 `releases/latest/download/dsh-live-orchestrator.tgz` 自动指向最新预构建包，**无需再向 `awesome-dsh-plugin` 提 PR**。
 - **禁止**仅推送代码分支而遗漏 tag；**禁止**在仓库根目录本地运行 `npm pack` 留下未跟踪 `.tgz` 产物；**禁止**在已有同名远端 tag 时使用 `--force` 强推。
 
 ## 3. 前端构建与开源卫生

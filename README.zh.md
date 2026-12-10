@@ -39,9 +39,9 @@
 
 ```bash
 # 从 GitHub Releases 预构建包安装（兼容 Desktop 与 Web profile）
-dsh plugin --profile desktop add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.4/dsh-live-orchestrator-1.0.4.tgz
+dsh plugin --profile desktop add https://github.com/dawnStamp/dsh-live-orchestrator/releases/latest/download/dsh-live-orchestrator.tgz
 # 若使用 DSH Web 端：
-dsh plugin --profile web add https://github.com/dawnStamp/dsh-live-orchestrator/releases/download/v1.0.4/dsh-live-orchestrator-1.0.4.tgz
+dsh plugin --profile web add https://github.com/dawnStamp/dsh-live-orchestrator/releases/latest/download/dsh-live-orchestrator.tgz
 
 # 或直接从 GitHub 源码仓库安装
 dsh plugin --profile desktop add github:dawnStamp/dsh-live-orchestrator

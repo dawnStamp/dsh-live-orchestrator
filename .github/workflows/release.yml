@@ -39,10 +39,12 @@ jobs:
         run: |
           VERSION="$(node -p "require('./package.json').version")"
           TARBALL="dsh-live-orchestrator-${VERSION}.tgz"
+          LATEST_TARBALL="dsh-live-orchestrator.tgz"
           if [ ! -f "$TARBALL" ]; then
             echo "Expected tarball not found: $TARBALL" >&2
             exit 1
           fi
+          cp "$TARBALL" "$LATEST_TARBALL"
           if [ "${{ github.event_name }}" = "push" ]; then
             TAG="$GITHUB_REF_NAME"
             if [ "$TAG" != "v${VERSION}" ]; then
@@ -54,15 +56,17 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
+          echo "latest_tarball=$LATEST_TARBALL" >> "$GITHUB_OUTPUT"
 
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
           TARBALL: ${{ steps.meta.outputs.tarball }}
+          LATEST_TARBALL: ${{ steps.meta.outputs.latest_tarball }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$TARBALL" --clobber
+            gh release upload "$TAG" "$TARBALL" "$LATEST_TARBALL" --clobber
           else
-            gh release create "$TAG" "$TARBALL" --title "$TAG" --generate-notes
+            gh release create "$TAG" "$TARBALL" "$LATEST_TARBALL" --title "$TAG" --generate-notes
           fi
