@@ -1,13 +1,7 @@
 /**
- * dsh-executor 后台等待脚本（v1.0.5，零外部依赖，纯 Node.js ESM）
+ * dsh-executor 后台等待脚本（v1.0.6，零外部依赖，纯 Node.js ESM）
  *
- * 作用：配合 Antigravity 的 `run_command` 后台任务自动唤醒机制，解决长任务场景下
- * “既不阻塞 MCP、又不让主模型反复调 dsh_status 轮询烧额度”的矛盾：
- * 1. Antigravity 主模型调 `dsh_run(wait: false)` 立即拿到 sessionId；
- * 2. 主模型用 `run_command`（低 WaitMsBeforeAsync 立即转后台）运行本脚本，随即结束本轮进入 0 Token 休眠；
- * 3. 本脚本在本地 Node 进程中安静地对 127.0.0.1:24810/status 做 30s 分段长轮询（期间 0 主模型消耗）；
- * 4. DSH 任务完成或触发非破坏性卡死检测（STATUS: STALLED）的那一秒，本脚本打印精简报告并退出，
- *    由 Antigravity 宿主自动拍醒主模型验收或排查。
+ * 以本地长轮询等待 DSH 报告。Antigravity 可使用后台通知，Codex 需等待进程并收取输出。
  *
  * 用法：
  *   node wait.mjs <sessionId> [maxMinutes]
@@ -17,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const WAIT_SCRIPT_VERSION = '1.0.5';
+const WAIT_SCRIPT_VERSION = '1.0.6';
 const EXPLICIT_BRIDGE_URL = (process.env.DSH_LIVE_BRIDGE_URL || '').trim().replace(/\/+$/u, '');
 const FALLBACK_BRIDGE_URL = 'http://127.0.0.1:24810';
 

@@ -30,7 +30,6 @@ export interface BridgeConfig {
   autoReuseSession: boolean;
   reuseMaxIdleMinutes: number;
   autoCreateWorkspace: boolean;
-  defaultSourceHost: string;
   defaultTimeoutSec: number;
   defaultStallTimeoutSec: number;
   inlineSummaryLimit: number;
@@ -127,7 +126,12 @@ export interface UiState {
   bridge: { name: string; version: string; host: string; port: number; listenUrl: string };
   serverPath?: string;
   hosts?: HostInstallRow[];
-  dsh: { version: string | null; testedMaxVersion: string; versionNotice: string | null };
+  dsh: {
+    version: string | null;
+    minVersion?: string;
+    testedMaxVersion: string;
+    versionNotice: string | null;
+  };
   config: BridgeConfig;
   configSources: Record<keyof BridgeConfig, ConfigSource>;
   configFile: { path: string; exists: boolean };

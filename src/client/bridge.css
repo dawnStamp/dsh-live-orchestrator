@@ -918,12 +918,6 @@
   max-width: 360px;
   text-overflow: ellipsis;
 }
-/* 与 IosSelect 触发器同宽的单行文本控件，保证同一卡片内左右边缘齐平 */
-.lb-input-select-width {
-  width: 240px;
-  max-width: 100%;
-  box-sizing: border-box;
-}
 /* 路径输入 + 右侧动作按钮的组合容器 */
 .lb-input-with-action {
   display: flex;

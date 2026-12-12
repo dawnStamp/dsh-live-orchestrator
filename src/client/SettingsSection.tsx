@@ -90,7 +90,6 @@ function fromForm(form: FormValue, sticky: BridgeConfig): BridgeConfig {
     autoReuseSession: form.autoReuseSession,
     reuseMaxIdleMinutes: num(form.reuseMaxIdleMinutes, sticky.reuseMaxIdleMinutes),
     autoCreateWorkspace: form.autoCreateWorkspace,
-    defaultSourceHost: form.defaultSourceHost.trim() || sticky.defaultSourceHost,
     defaultTimeoutSec: num(form.defaultTimeoutSec, sticky.defaultTimeoutSec),
     defaultStallTimeoutSec: num(form.defaultStallTimeoutSec, sticky.defaultStallTimeoutSec),
     inlineSummaryLimit: num(form.inlineSummaryLimit, sticky.inlineSummaryLimit),
@@ -147,7 +146,7 @@ function useArmedConfirm() {
 }
 
 /** 单个 iOS 风格设置行：左侧标题 + 说明，右侧控件 */
-function Cell(props: { title: string; note?: React.ReactNode; children?: React.ReactNode }) {
+function Cell(props: { title: React.ReactNode; note?: React.ReactNode; children?: React.ReactNode }) {
   return (
     <div className="lb-cell">
       <div className="lb-cell-text">
@@ -182,6 +181,7 @@ function Group(props: { title: string; children: React.ReactNode }) {
 /** DSH 设置页中的 dsh-live-orchestrator 分区：iOS Inset Grouped 分组列表 + 吸顶保存栏。 */
 export function BridgeSettings() {
   const [state, setState] = useState<UiState | null>(null);
+  const [selectedHostId, setSelectedHostId] = useState("");
   const [form, setForm] = useState<FormValue | null>(null);
   const [sticky, setSticky] = useState<BridgeConfig | null>(null);
   const [loading, setLoading] = useState(true);
@@ -280,7 +280,7 @@ export function BridgeSettings() {
       setState(next);
       setSticky(next.config);
       setForm(toForm(next.config));
-      showNotice("已刷新最新配置（未保存的修改已还原）。");
+      if (form) showNotice("已刷新最新配置（未保存的修改已还原）。");
       setRefreshTick((tick) => tick + 1);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "刷新失败");
@@ -503,13 +503,28 @@ export function BridgeSettings() {
     }
   };
 
-  if (loading || !form || !state) {
+  if (loading) {
     return <div className="lb-settings"><p className="lb-settings-muted">正在读取桥接状态…</p></div>;
+  }
+  if (!form || !state) {
+    return (
+      <div className="lb-settings">
+        <div className="lb-banner lb-banner-danger" role="alert">
+          <span className="lb-banner-text">{refreshing ? "正在读取桥接状态…" : error || "桥接状态读取失败"}</span>
+          <button type="button" className="lb-btn-tiny" disabled={refreshing} onClick={() => void refresh()}>
+            重试
+          </button>
+        </div>
+      </div>
+    );
   }
 
   const activeTasks = state.activeTasks ?? [];
   const cwdLocks = state.cwdLocks ?? [];
   const hosts: HostInstallRow[] = state.hosts ?? [];
+  const host = hosts.find((item) => item.id === selectedHostId) ?? hosts[0];
+  const fullyReady = host?.mcpInstalled && host.mcpUpToDate && host.skillInstalled;
+  const installLabel = !host?.mcpInstalled ? "一键接入" : fullyReady ? "重新写入" : "更新配置";
   const hasActivity = activeTasks.length > 0 || cwdLocks.length > 0;
   const reportCount = state.reports?.fileCount ?? 0;
   const convCount = state.convMap?.count ?? 0;
@@ -587,40 +602,41 @@ export function BridgeSettings() {
       )}
 
       <div key={refreshTick} className={refreshTick > 0 ? "lb-body lb-body-refresh" : "lb-body"}>
-      {hosts.length > 0 && (
+      {host && (
         <Group title="编排端一键接入">
-          {hosts.map((host) => {
-            const fullyReady = host.mcpInstalled && host.mcpUpToDate && host.skillInstalled;
-            const installLabel = !host.mcpInstalled
-              ? "一键接入"
-              : host.mcpUpToDate && host.skillInstalled
-                ? "重新写入"
-                : "更新配置";
-            return (
-              <Cell key={host.id} title={host.name} note={describeHostState(host)}>
-                <div className="lb-host-actions">
-                  <button
-                    className={`lb-btn-tiny${fullyReady ? "" : " lb-btn-accent-tiny"}`}
-                    type="button"
-                    onClick={() => void installHostTarget(host.id, host.name)}
-                    disabled={busy !== null}
-                  >
-                    {busy === `host-install:${host.id}` ? "写入中…" : installLabel}
-                  </button>
-                  {(host.mcpInstalled || host.skillInstalled) && (
-                    <button
-                      className="lb-btn-tiny lb-btn-danger"
-                      type="button"
-                      onClick={() => void uninstallHostTarget(host.id, host.name)}
-                      disabled={busy !== null}
-                    >
-                      {busy === `host-uninstall:${host.id}` ? "移除中…" : "移除"}
-                    </button>
-                  )}
-                </div>
-              </Cell>
-            );
-          })}
+          <Cell
+            title={
+              <IosSelect
+                ariaLabel="选择要管理的编排端"
+                value={host.id}
+                options={hosts.map((item) => ({ value: item.id, label: item.name }))}
+                onChange={setSelectedHostId}
+                disabled={busy !== null}
+              />
+            }
+            note={describeHostState(host)}
+          >
+            <div className="lb-host-actions">
+              <button
+                className={`lb-btn-tiny${fullyReady ? "" : " lb-btn-accent-tiny"}`}
+                type="button"
+                onClick={() => void installHostTarget(host.id, host.name)}
+                disabled={busy !== null}
+              >
+                {busy === `host-install:${host.id}` ? "写入中…" : installLabel}
+              </button>
+              {(host.mcpInstalled || host.skillInstalled) && (
+                <button
+                  className="lb-btn-tiny lb-btn-danger"
+                  type="button"
+                  onClick={() => void uninstallHostTarget(host.id, host.name)}
+                  disabled={busy !== null}
+                >
+                  {busy === `host-uninstall:${host.id}` ? "移除中…" : "移除"}
+                </button>
+              )}
+            </div>
+          </Cell>
           {state.serverPath && (
             <Cell
               title="MCP 服务入口（stdio）"
@@ -752,15 +768,6 @@ export function BridgeSettings() {
             checked={form.autoCreateWorkspace}
             onChange={(next) => update("autoCreateWorkspace", next)}
             label="自动创建工作区"
-          />
-        </Cell>
-        <Cell title="默认来源标识" note="标题形如 <标题> <来源>:<会话ID>（如 修复登录 Antigravity:xxx）">
-          <input
-            className="lb-input-select-width"
-            value={form.defaultSourceHost}
-            maxLength={64}
-            placeholder="Antigravity"
-            onChange={(event) => update("defaultSourceHost", event.target.value)}
           />
         </Cell>
       </Group>

@@ -49,7 +49,8 @@ node "<WAIT_SCRIPT>" "<sessionId>" [maxMinutes]
 | `DSH_LIVE_BRIDGE_TOKEN_FILE` | `$DSH_HOME/.live-bridge-token` | 显式覆盖令牌文件路径 |
 | `DSH_LIVE_BRIDGE_RUNTIME_FILE` | `$DSH_HOME/.live-bridge-runtime.json` | 显式覆盖运行时端口发现文件路径 |
 | `DSH_LIVE_BRIDGE_CONFIG_FILE` | `$DSH_HOME/live-bridge-config.json` | 显式覆盖本地配置回退文件路径 |
-| `DSH_ORCHESTRATOR_HOST` | `Antigravity` | 会话标题中的来源标识（低于 `sourceHost` 参数优先级） |
+| `DSH_ORCHESTRATOR_HOST` | 随客户端接入写入 | 会话来源优先使用单次 `sourceHost`，其次用该变量，再尝试 MCP 握手中的客户端名称。无法识别时显示 `MCP`。 |
+| `CODEX_THREAD_ID` | 空 | 仅 Codex 来源的派单与历史查询在缺少显式 `sourceConversationId` 时读取。由宿主提供，勿在全局配置中写死线程 ID。 |
 | `DSH_EXECUTOR_HOST_TIMEOUT_MS` | `620000` | 宿主 `mcp_config.json` 的外层 `timeoutMs` 参考值 |
 
 在 `~/.gemini/config/mcp_config.json` 中注册示例：

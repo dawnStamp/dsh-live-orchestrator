@@ -33,6 +33,14 @@
 
 ## Quick Start
 
+The minimum DSH version is `0.2.2-rc.2`, with no upper limit. The plugin selects APIs by availability. The table documents previously reviewed releases. The desktop baseline in `dsh_status` is for diagnostics only. Future API changes may still require a plugin update.
+
+| DSH version | Settings authorization | Model catalog |
+| --- | --- | --- |
+| `0.2.2-rc.2` through `rc.5` | `connection.requestRejection` | `sessionController.modelCatalog` |
+| `0.2.3-alpha.1` through `alpha.3` | Host authentication and owner check | `sessionController.modelCatalog` |
+| `0.2.3-alpha.4`, `0.3.0-alpha.1`, `0.3.0-rc.1` | Host authentication and owner check | `modelController.catalog` |
+
 ### 1. Install into DeepSeek Harness
 
 Search for **`dsh-live-orchestrator`** in the **DSH Plugin Market (`dsh-market`)** and install it with one click, or run:
@@ -53,7 +61,7 @@ Restart DSH Desktop once — the bundled [`cordis.patch.yml`](cordis.patch.yml) 
 
 Open **Settings → 协同编排** inside DSH Desktop:
 
-1. In the **One-Click Host Integration** section at the top, click **One-Click Connect** for **Antigravity** or **Codex** to register the `dsh-executor` MCP server and install the `dsh-live-orchestrator` skill.
+1. Under **One-Click Host Integration**, select **Antigravity** or **Codex** from the dropdown and click **One-Click Connect** to register the MCP server and install the skill. You can connect multiple clients independently. The dropdown only selects which client to manage. Session titles automatically identify the client that dispatched the task.
 2. Restart the target Antigravity / Codex client and open a **new conversation**.
 3. Ask the host model to run `dsh_status` — once you see the bridge online along with your workspaces and model catalog, you are ready to go.
 
@@ -117,8 +125,8 @@ The DSH Settings panel displays the exact local path to `mcp-server/server.mjs`.
       Enforces an exclusive write lock per workspace directory in <code>write</code> mode (returning HTTP 409 on conflicts) while allowing parallel read-only inspection across the same directory with <code>accessMode: "read-only"</code>.
     </td>
     <td width="50%" valign="top">
-      <strong>Zero-Polling Background Waiter</strong><br />
-      Dispatch long tasks with <code>wait: false</code> to receive <code>sessionId</code> and <code>WAIT_SCRIPT</code> immediately, then wait silently via <code>mcp-server/wait.mjs</code> (30s long polling) with zero orchestrator token consumption until completion.
+      <strong>Background waiting</strong><br />
+      Dispatch with <code>wait: false</code> to receive <code>sessionId</code> and <code>WAIT_SCRIPT</code>. The script handles 30-second long polls locally so the orchestrator can collect the report without repeatedly requesting status.
     </td>
   </tr>
   <tr>
@@ -165,6 +173,8 @@ The DSH Settings panel displays the exact local path to `mcp-server/server.mjs`.
 
 ## Workflows
 
+Invoke `/dsh-live-orchestrator` to delegate on demand. Antigravity uses the Conversation ID from context. In Codex, pass the current thread's `CODEX_THREAD_ID` explicitly. If omitted, `dsh_run` and `dsh_status` try the Codex MCP process environment. Always pass the ID when sharing a process across threads. Without a valid ID, dispatch uses `unknown` and disables automatic reuse.
+
 ### 1. Multi-Turn Feature Implementation &amp; Resume
 
 Keep architecture decisions in the orchestrator while delegating multi-file edits and iterative fixes to a persistent DSH session:
@@ -200,7 +210,11 @@ Run multiple inspection tasks against the same repository without blocking on di
 }
 ```
 
-### 3. Non-Blocking Long Tasks with Zero-Polling Wait
+The bridge adds a read-only instruction based on the effective mode. Resume inherits the previous mode while the turn is tracked, then falls back to the configured default. Specify read-only explicitly on each read-only turn. The instruction does not provide filesystem isolation.
+
+### 3. Non-Blocking Dispatch and Result Collection
+
+Antigravity can use background completion notifications. Codex waits for the same script process and collects its output before ending the turn.
 
 Avoid MCP call timeouts and polling token burn on multi-minute tasks:
 
@@ -284,7 +298,6 @@ Classification prefers DSH's structured error fields (`reason.error.code` / `sta
 | `autoReuseSession` | `true` | Reuse the latest idle session matching `sourceConversationId + cwd` |
 | `reuseMaxIdleMinutes` | `0` | Max idle minutes before creating a fresh session (`0` = unlimited) |
 | `autoCreateWorkspace` | `false` | Automatically register `cwd` as a DSH workspace when unmatched |
-| `defaultSourceHost` | `Antigravity` | Default host label in session titles (no colons or whitespace) |
 | `defaultTimeoutSec` | `600` | Sync wait timeout in seconds (`30–3600`) |
 | `defaultStallTimeoutSec` | `180` | Idle seconds across the session tree (including subagents &amp; active jobs) before reporting `STATUS: STALLED` (`0–3600`, `0` disables) |
 | `inlineSummaryLimit` | `8000` | Max inline characters (`1000–200000`) before offloading to disk |
@@ -317,6 +330,7 @@ Classification prefers DSH's structured error fields (`reason.error.code` / `sta
 | Cannot connect to `127.0.0.1:24810` | Ensure DSH Desktop is running and `dsh-live-orchestrator` is enabled, then check `dsh_status`. |
 | `dsh-executor` tools missing after One-Click Connect | Restart Antigravity / Codex and start a **new conversation** to reload MCP tools and skills. |
 | **协同编排** missing in DSH Settings | Restart DSH Desktop once after installing the plugin. |
+| Settings keep loading or the model list reports `modelCatalog is not a function` | Update the plugin to 1.0.6 and restart DSH. The plugin retains the 0.2.2 APIs and supports host authentication from 0.2.3 and the new model catalog from 0.2.3-alpha.4. If access is denied, open settings as the host owner. |
 | Session appears under Ungrouped in DSH | Add the project directory as a workspace in DSH, or enable `autoCreateWorkspace`. |
 | Host reports MCP call timeout on long sync runs | Increase sync timeout in DSH Settings and re-click One-Click Connect, or switch to `wait: false` + `wait.mjs`. |
 | Verify MCP server manually from terminal | Run `echo '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' \| node <path-to-package>/mcp-server/server.mjs`. |

@@ -33,6 +33,14 @@
 
 ## 快速上手
 
+最低支持 DSH `0.2.2-rc.2`，不设版本上限。插件按宿主提供的接口选择适配方式。下表记录已核对的历史版本，`dsh_status` 显示的实机基线仅供诊断。后续版本若变更接口，仍可能需要更新插件。
+
+| DSH 版本 | 设置页鉴权 | 模型目录 |
+| --- | --- | --- |
+| `0.2.2-rc.2` 至 `rc.5` | `connection.requestRejection` | `sessionController.modelCatalog` |
+| `0.2.3-alpha.1` 至 `alpha.3` | 宿主认证并校验所有者身份 | `sessionController.modelCatalog` |
+| `0.2.3-alpha.4`、`0.3.0-alpha.1`、`0.3.0-rc.1` | 宿主认证并校验所有者身份 | `modelController.catalog` |
+
 ### 1. 安装插件到 DeepSeek Harness
 
 在 **DSH 插件市场（`dsh-market`）** 中搜索 **`dsh-live-orchestrator`** 点击安装，或执行命令行：
@@ -53,7 +61,7 @@ dsh plugin --profile desktop add github:dawnStamp/dsh-live-orchestrator
 
 打开 DSH 桌面端 **「设置 → 协同编排」**：
 
-1. 在顶部 **「编排端一键接入」** 卡片中，点击 **Antigravity** 或 **Codex** 右侧的 **「一键接入」**，自动写入 `dsh-executor` MCP 配置并安装 `dsh-live-orchestrator` 编排技能。
+1. 在 **「编排端一键接入」** 下拉框选择 **Antigravity** 或 **Codex**，点击 **「一键接入」** 写入 MCP 配置并安装编排技能。切换选项只改变当前管理对象，可分别接入多个客户端。会话标题自动使用发起任务的编排端名称。
 2. 重启对应的 Antigravity / Codex 客户端并**新开一个会话**。
 3. 在新会话中让主模型调用 `dsh_status`，看到 `DSH 桌面端实时桥状态: 在线` 及工作区与模型列表即可开始使用。
 
@@ -117,8 +125,8 @@ dsh plugin --profile desktop add link:/path/to/dsh-live-orchestrator
       <code>write</code> 模式按工作区目录强制互斥写锁（冲突返回 HTTP 409 并提示占用会话），防止多任务改写冲突；只读排查任务传入 <code>accessMode: "read-only"</code> 即可同目录并发执行。
     </td>
     <td width="50%" valign="top">
-      <strong>后台零轮询等待（<code>wait.mjs</code>）</strong><br />
-      长任务使用 <code>wait: false</code> 派发后立即拿到 <code>sessionId</code> 与 <code>WAIT_SCRIPT</code> 路径，由本地 <code>mcp-server/wait.mjs</code> 每 30 秒静默长轮询直至结算唤醒，等待期间零主模型额度消耗。
+      <strong>后台等待（<code>wait.mjs</code>）</strong><br />
+      长任务使用 <code>wait: false</code> 派发后立即拿到 <code>sessionId</code> 与 <code>WAIT_SCRIPT</code> 路径。脚本在本地按 30 秒分段长轮询，编排端收取报告即可，无需反复查询任务状态。
     </td>
   </tr>
   <tr>
@@ -165,6 +173,8 @@ dsh plugin --profile desktop add link:/path/to/dsh-live-orchestrator
 
 ## 实战工作流
 
+按需调用 `/dsh-live-orchestrator` 启用委派。Antigravity 使用上下文中的 Conversation ID。Codex 优先显式传入当前线程的 `CODEX_THREAD_ID`，省略时 `dsh_run` 和 `dsh_status` 尝试读取 Codex MCP 进程中的同名变量。共享进程应始终显式传值。无法取得有效 ID 时，新派单标记为 `unknown`，不自动复用会话。
+
 ### 1. 多轮编码外包与原地续聊
 
 由主模型把控方案与验收边界，具体多文件编写与后续微调交由同一 DSH 会话原地续写：
@@ -187,6 +197,8 @@ dsh plugin --profile desktop add link:/path/to/dsh-live-orchestrator
 
 ### 2. 同目录并发只读审计
 
+实时桥按最终访问模式附加只读提示。续聊省略 `accessMode` 时优先继承仍在跟踪的上一轮模式，否则使用设置页默认值。只读提示不提供文件系统隔离，建议每轮只读任务都显式指定模式。
+
 仅做代码梳理、安全审查或环境只读排查时，使用 `read-only` 模式并发执行且不占写锁：
 
 > **并行执行建议**：确需并行时，**只用一个 DSH 会话**，由该会话在内部拉起子代理并行（在 `run_code` 内用 `Promise.all` 调 `subagent`）；除用户明确要求外，不要按接口/模块拆成多个顶层 DSH 会话。
@@ -200,7 +212,9 @@ dsh plugin --profile desktop add link:/path/to/dsh-live-orchestrator
 }
 ```
 
-### 3. 长任务非阻塞派发与零额度等待
+### 3. 长任务非阻塞派发与结果回收
+
+Antigravity 可使用后台完成通知。Codex 在当前轮次等待同一脚本进程并读取输出，避免提前结束回复。
 
 针对多文件重构等耗时任务，避免 MCP 同步调用超时或轮询消耗主模型额度：
 
@@ -284,7 +298,6 @@ node "<path-to-package>/mcp-server/wait.mjs" "<sessionId>" [maxMinutes]
 | `autoReuseSession` | `true` | 同一来源会话在同目录下是否自动复用最近空闲会话 |
 | `reuseMaxIdleMinutes` | `0` | 会话自动复用的空闲有效期（分钟，`0` 表示不限） |
 | `autoCreateWorkspace` | `false` | `cwd` 未匹配到 DSH 工作区时是否自动创建 |
-| `defaultSourceHost` | `Antigravity` | 会话标题中的默认来源标识（不能含冒号或空白） |
 | `defaultTimeoutSec` | `600` | 同步等待超时上限（`30–3600` 秒） |
 | `defaultStallTimeoutSec` | `180` | 主会话及子代理树、活跃后台任务均无新进展时的卡死判定阈值（`0–3600` 秒，`0` 为关闭） |
 | `inlineSummaryLimit` | `8000` | 内联摘要最大字符数（`1000–200000`），超出自动落盘 |
@@ -317,6 +330,7 @@ node "<path-to-package>/mcp-server/wait.mjs" "<sessionId>" [maxMinutes]
 | 报错「无法连接到本机 DSH 桌面端实时桥 (`127.0.0.1:24810`)」 | 确认 DSH 桌面端已启动且已启用 `dsh-live-orchestrator` 插件，再用 `dsh_status` 验活。 |
 | 点击「一键接入」后编排端仍看不到 `dsh-executor` 工具 | 重启对应的 Antigravity / Codex 客户端并**新开一个会话**即可加载新 MCP 与技能。 |
 | DSH 设置页看不到「协同编排」 | 确认安装插件后已重启一次 DSH 桌面端。 |
+| 「协同编排」打开后一直加载，或模型目录提示 `modelCatalog is not a function` | 更新插件至 1.0.6 并重启 DSH。插件保留 0.2.2 的鉴权和目录接口，同时支持 0.2.3 起的宿主鉴权与 0.2.3-alpha.4 起的新模型目录。若提示无权访问，请用宿主所有者身份打开设置。 |
 | 会话进入 DSH「未分组」 | 确认传入的 `cwd` 已在 DSH 添加工作区，或在设置页开启「自动创建工作区」。 |
 | 长任务提示宿主超时 | 在设置页调大同步等待上限后重新点一次「一键接入」同步超时配置，或改用 `wait: false` + `wait.mjs`。 |
 | 命令行手动验证 MCP Server | 执行 `echo '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' \| node <path-to-package>/mcp-server/server.mjs`。 |

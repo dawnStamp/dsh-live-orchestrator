@@ -1,7 +1,7 @@
 /**
  * dsh-executor MCP Server（零外部依赖，纯 Node.js ESM，stdio JSON-RPC 2.0）
  *
- * 作用：作为 Antigravity（桌面端 / IDE / agy CLI 通用）与本机 DSH 桌面端实时桥
+ * 作用：作为 Antigravity、Codex 等宿主与本机 DSH 桌面端实时桥
  * （dsh-live-bridge，127.0.0.1:24810）之间的薄 MCP 桥接层。
  *
  * 核心能力：
@@ -13,7 +13,7 @@
  * 5. 非阻塞长任务 + 非破坏性卡死检测：支持 wait:false 非阻塞派发与 WAIT_SCRIPT 后台静默等待；
  * 6. 超长输出自动落盘至 ~/.dsh/live-bridge-reports/ 并回传首尾预览与路径；
  * 7. 同目录并发写锁：write 模式同目录独占互斥，read-only 模式允许共享只读并发；
- * 8. 透传 DSH 版本升级提醒、同步超时提示与事件提取告警。
+ * 8. 透传 DSH 最低版本提示、同步超时提示与事件提取告警。
  *
  * 注意：MCP stdio 协议下 stdout 严格专用于 JSON-RPC 帧，所有诊断日志只能写到 stderr。
  */
@@ -23,9 +23,10 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { withAccessProtocol } from '../lib/access-protocol.js';
 
 const SERVER_NAME = 'dsh-executor';
-const SERVER_VERSION = '1.0.5';
+const SERVER_VERSION = '1.0.6';
 const WAIT_SCRIPT_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'wait.mjs');
 const EXPLICIT_BRIDGE_URL = (process.env.DSH_LIVE_BRIDGE_URL || '').trim().replace(/\/+$/u, '');
 const FALLBACK_BRIDGE_URL = 'http://127.0.0.1:24810';
@@ -58,8 +59,29 @@ const MAX_HTTP_TIMEOUT_MS = 3_630_000;
 /** /health 轻读超时（毫秒）：读不到立即回退本地配置，不拖慢任务派发 */
 const HEALTH_PROBE_TIMEOUT_MS = 3_000;
 
-/** 可选来源标识环境变量：多宿主共用同一 DSH 时区分标题来源，缺省保持 Antigravity 兼容 */
-const ORCHESTRATOR_HOST = (process.env.DSH_ORCHESTRATOR_HOST || '').trim();
+let clientHost = '';
+
+function identifyClientHost(value) {
+  const name = typeof value === 'string' ? value.trim() : '';
+  const parts = name.toLowerCase().split(/[^a-z0-9]+/);
+  if (parts.includes('codex')) return 'Codex';
+  if (parts.includes('antigravity') || parts.includes('agy')) return 'Antigravity';
+  return /^[A-Za-z0-9._\u4e00-\u9fa5-]{2,64}$/.test(name) ? name : '';
+}
+
+function resolveOrchestratorHost(override) {
+  for (const value of [override, process.env.DSH_ORCHESTRATOR_HOST, clientHost]) {
+    const host = typeof value === 'string' ? value.trim() : '';
+    if (host && host.length <= 64 && !/[:：\s]/u.test(host)) return host;
+  }
+  return 'MCP';
+}
+
+function resolveSourceConversationId(value, host) {
+  const explicit = typeof value === 'string' ? value.trim() : '';
+  if (explicit || host.toLowerCase() !== 'codex') return explicit;
+  return (process.env.CODEX_THREAD_ID || '').trim();
+}
 
 /** 附加在任务单末尾的防返工纪律提示（引导执行器遇关键歧义时停手回问，而非静默瞎猜） */
 const ANTI_GUESS_PROTOCOL = [
@@ -69,14 +91,6 @@ const ANTI_GUESS_PROTOCOL = [
   '1. 严格按上述任务范围与约束完成修改，不要顺手改动无关文件；',
   '2. 如遇到规格中未明确的关键业务规则、接口契约冲突或需要架构级变更的情况，**禁止静默假设或强行修改**，请立刻停止编辑并在回复首行输出 `STATUS: NEED_INPUT`，随后用编号清晰列出需要编排模型或用户确认的问题；',
   '3. 正常完成后，用简洁中文汇报：① 改动的文件清单与核心变更点、② 执行过的检查/验证结果、③ 遗留风险或待确认事项。',
-].join('\n');
-
-/** 当 accessMode=read-only 时附加的只读硬约束提示 */
-const READ_ONLY_PROTOCOL = [
-  '',
-  '---',
-  '【只读模式约束（accessMode=read-only）】',
-  '本次任务以只读并发模式执行，严禁新建、编辑、删除或重命名任何文件，严禁执行 git commit / 构建写入 / 数据修改等任何带副作用的命令，仅允许代码检索、阅读、分析与汇报。',
 ].join('\n');
 
 /** 动态读取本机鉴权令牌（每次请求现读，避免 DSH 重启生成新令牌后需重启 Antigravity） */
@@ -304,7 +318,7 @@ const TOOLS = [
   {
     name: 'dsh_status',
     description:
-      '两种用法：① 不传 sessionId 时，检查本机 DSH 桌面端实时桥健康状态，返回 DSH 版本、DSH 设置页当前生效的外包配置（默认模型/推理强度/会话复用与有效期/同步超时/默认访问模式/来源前缀）、已配置 MCP 服务清单（如 netcatty/dbx/apipost）、可用模型列表、已注册工作区及（传 sourceConversationId 时）当前来源会话已关联的历史 DSH 会话；② 传入 sessionId 时，查询该异步/长任务的实时进度或最终完成报告（支持可选 waitMs 长轮询）。',
+      '两种用法：① 不传 sessionId 时，检查本机 DSH 桌面端实时桥健康状态，返回 DSH 版本、DSH 设置页当前生效的外包配置（默认模型/推理强度/会话复用与有效期/同步超时/默认访问模式）、当前编排端来源、已配置 MCP 服务清单（如 netcatty/dbx/apipost）、可用模型列表、已注册工作区及（传 sourceConversationId 时）当前来源会话已关联的历史 DSH 会话；② 传入 sessionId 时，查询该异步/长任务的实时进度或最终完成报告（支持可选 waitMs 长轮询）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -314,7 +328,7 @@ const TOOLS = [
         },
         sourceConversationId: {
           type: 'string',
-          description: '可选（仅省略 sessionId 时生效）：传入当前来源会话 ID，可一并查出该会话之前在 DSH 中关联的 sessionId 列表以便原地续写。',
+          description: '省略 sessionId 时按来源会话 ID 查找关联会话。Codex 缺省取 MCP 进程的 CODEX_THREAD_ID。',
         },
         waitMs: {
           type: 'number',
@@ -327,7 +341,7 @@ const TOOLS = [
   {
     name: 'dsh_run',
     description:
-      '向 DSH 桌面端派发开发、修改或重型只读排查任务（支持 DSH 已配置的 netcatty/dbx/apipost 等 MCP），自动归入与 cwd 匹配的 DSH 工作区，显式指定 agentPreset（默认 standard），并以 `<任务标题> <来源标识>:<sourceConversationId>` 命名标题（标题在前，便于侧边栏直接看到任务名；来源标识默认 Antigravity，可传 sourceHost 覆盖）。默认情况下，同一来源会话在同目录再次调用会自动原地续写上一次空闲 DSH 会话以保留完整上下文（如需强开新会话请传 forceNewSession:true）；复用与否及有效期受 DSH 设置页配置约束。新建会话会套用 DSH 设置页的默认模型/推理强度，续聊沿用该会话当前模型。支持同目录并发硬写锁（write 独占 / read-only 并发）、180s 非破坏性卡死检测（联合追踪子代理树与活跃 Job 进展，并透出待审批/提问阻塞原因）与超长输出自动落盘（>8000 字符）。额度/限流/鉴权/过载/网络等当前模型无法继续的错误出现时，桥接端会在同一会话自动切到设置页配置的兜底模型重试一次（未配置则不降级），返回带 `FALLBACK:` 行；并行请只用一个 DSH 会话并在其内部拉子代理。',
+      '向 DSH 桌面端派发开发、修改或重型只读排查任务（支持 DSH 已配置的 netcatty/dbx/apipost 等 MCP），自动归入与 cwd 匹配的 DSH 工作区，显式指定 agentPreset（默认 standard），并以 `<任务标题> <来源标识>:<sourceConversationId>` 命名标题（标题在前，便于侧边栏直接看到任务名；来源随编排端自动识别，可传 sourceHost 覆盖）。默认情况下，同一来源会话在同目录再次调用会自动原地续写上一次空闲 DSH 会话以保留完整上下文（如需强开新会话请传 forceNewSession:true）；复用与否及有效期受 DSH 设置页配置约束。新建会话会套用 DSH 设置页的默认模型/推理强度，续聊沿用该会话当前模型。支持同目录并发硬写锁（write 独占 / read-only 并发）、180s 非破坏性卡死检测（联合追踪子代理树与活跃 Job 进展，并透出待审批/提问阻塞原因）与超长输出自动落盘（>8000 字符）。额度/限流/鉴权/过载/网络等当前模型无法继续的错误出现时，桥接端会在同一会话自动切到设置页配置的兜底模型重试一次（未配置则不降级），返回带 `FALLBACK:` 行；并行请只用一个 DSH 会话并在其内部拉子代理。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -341,11 +355,11 @@ const TOOLS = [
         },
         sourceConversationId: {
           type: 'string',
-          description: '强烈建议必传：当前来源会话 ID（见上下文 Conversation ID），用于将 DSH 标题规范化为 `<任务标题> <来源标识>:<会话ID>` 并启用同会话自动续写（同样兼容历史的 `<来源标识>:<会话ID> <标题>` 旧格式）；缺省时兼容降级为 `<任务标题> <来源标识>:unknown` 并附带告警。',
+          description: '用于同目录自动续写。优先传当前会话 ID，Codex 缺省取 MCP 进程的 CODEX_THREAD_ID。无法获取时标记 unknown 并关闭复用。',
         },
         sourceHost: {
           type: 'string',
-          description: '可选：标题来源标识（如 Antigravity / Codex），位于标题之后的 `<来源标识>:<会话ID>` 中。不传时依次取环境变量 DSH_ORCHESTRATOR_HOST、DSH 设置页的默认来源标识（缺省 Antigravity）。',
+          description: '可选：单次覆盖标题来源。通常省略，由接入配置或 MCP 客户端名称自动识别。',
         },
         title: {
           type: 'string',
@@ -424,7 +438,7 @@ const TOOLS = [
         accessMode: {
           type: 'string',
           enum: ['write', 'read-only'],
-          description: '可选：本轮访问模式（默认沿用该会话上轮模式；仅只读追问时可传 read-only）。',
+          description: '省略时继承仍在跟踪的上一轮模式，否则使用设置页默认值。只读追问建议显式传 read-only。',
         },
         provider: {
           type: 'string',
@@ -652,7 +666,8 @@ async function handleToolCall(toolName, args = {}) {
     }
 
     // 省略 sessionId 时，返回整个 DSH 桌面端实时桥的健康状态、版本、默认配置、写锁、已配 MCP、关联历史会话、模型与工作区列表
-    const convId = typeof args.sourceConversationId === 'string' ? args.sourceConversationId.trim() : '';
+    const sourceHost = resolveOrchestratorHost();
+    const convId = resolveSourceConversationId(args.sourceConversationId, sourceHost);
     const healthEndpoint = convId ? `/health?${new URLSearchParams({ sourceConversationId: convId }).toString()}` : '/health';
     const health = await callBridge('GET', healthEndpoint, undefined, 5000);
     let modelsText = '';
@@ -703,11 +718,6 @@ async function handleToolCall(toolName, args = {}) {
       : `开启${Number(cfg.reuseMaxIdleMinutes) > 0 ? `（空闲 ≤ ${cfg.reuseMaxIdleMinutes} 分钟才复用）` : '（不限空闲时长）'}`;
     const timeoutSec = Number.isFinite(cfg.defaultTimeoutSec) ? cfg.defaultTimeoutSec : 600;
     const stallSec = Number.isFinite(cfg.defaultStallTimeoutSec) ? cfg.defaultStallTimeoutSec : health.defaultStallTimeoutSec ?? 180;
-    const hostOverrideNote = process.env.DSH_ORCHESTRATOR_HOST === undefined
-      ? ''
-      : ORCHESTRATOR_HOST
-        ? ` | 环境变量覆盖前缀: ${ORCHESTRATOR_HOST}`
-        : ' | 环境变量覆盖前缀: 非法（已忽略）';
     // 客户端一侧的同步超时规划：与 dsh_run / dsh_resume 同一套解析，便于用户自查是否被宿主天花板卡住
     const hostCeiling = resolveHostTimeoutMs();
     const hostCeilingMs = hostCeiling ?? DEFAULT_HOST_TIMEOUT_MS;
@@ -724,15 +734,16 @@ async function handleToolCall(toolName, args = {}) {
       : `客户端按设置页上限请求 ${Math.round(syncPlan.httpTimeout / 1000)}s，未超过宿主天花板`;
     const activeUrl =
       Number.isInteger(health?.port) && health.port > 0 ? `http://127.0.0.1:${health.port}` : resolveBridgeBaseUrl();
+    const minimum = health.minVersion ? `最低要求 ${health.minVersion}，` : '';
     const outLines = [
       `DSH 桌面端实时桥状态: 在线 (bridge v${health.version || '?'}, mcp v${SERVER_VERSION}, PID=${health.pid}, ${activeUrl})`,
       `WAIT_SCRIPT: ${WAIT_SCRIPT_PATH}`,
-      `DSH 版本: ${health.dshVersion || '未探测到'}（已验证基线 <= ${health.testedMaxVersion || '?'}）`,
+      `DSH 版本: ${health.dshVersion || '未探测到'}（${minimum}实机基线 ${health.testedMaxVersion || '?'}）`,
       `外包默认模型: ${outsourceModel}（仅新建会话生效；续聊沿用会话当前模型） | 默认推理强度: ${reasoningLabel}`,
       `应急兜底模型: ${describeFallbackConfig(health)}`,
       `默认外包 Preset: ${cfg.defaultAgentPreset || health.defaultAgentPreset || 'standard'} | 默认访问模式: ${cfg.defaultAccessMode || 'write'} | 运行中任务数: ${health.activeTasks ?? 0}`,
-      `会话自动复用: ${reuseLabel} | 来源标识: ${cfg.defaultSourceHost || 'Antigravity'} | 自动创建工作区: ${cfg.autoCreateWorkspace === true ? '开启' : '关闭'}`,
-      `设置页同步等待上限: ${timeoutSec}s | 卡死熔断阈值: ${stallSec}s | 超长落盘阈值: ${cfg.inlineSummaryLimit ?? health.inlineSummaryLimit ?? 8000} 字符${hostOverrideNote}`,
+      `会话自动复用: ${reuseLabel} | 来源标识: ${sourceHost} | 自动创建工作区: ${cfg.autoCreateWorkspace === true ? '开启' : '关闭'}`,
+      `设置页同步等待上限: ${timeoutSec}s | 卡死熔断阈值: ${stallSec}s | 超长落盘阈值: ${cfg.inlineSummaryLimit ?? health.inlineSummaryLimit ?? 8000} 字符`,
       `客户端/宿主超时: 宿主天花板 ${hostCeilingLabel} | ${clientTimeoutLabel}`,
       `桌面端默认执行模型: ${def}`,
     ];
@@ -760,19 +771,10 @@ async function handleToolCall(toolName, args = {}) {
     const enforce = args.enforceProtocol !== false;
     const wait = args.wait !== false;
     const accessMode = args.accessMode === 'read-only' ? 'read-only' : args.accessMode === 'write' ? 'write' : undefined;
-    const sourceConversationId = typeof args.sourceConversationId === 'string' ? args.sourceConversationId.trim() : '';
-    // 来源标识优先级：单次传参 > DSH_ORCHESTRATOR_HOST > 省略（由实时桥取设置页默认值）
-    const argHost = typeof args.sourceHost === 'string' ? args.sourceHost.trim() : '';
-    const sourceHost = argHost && !/[:：\s]/u.test(argHost) && argHost.length <= 64
-      ? argHost
-      : ORCHESTRATOR_HOST && !/[:：\s]/u.test(ORCHESTRATOR_HOST) && ORCHESTRATOR_HOST.length <= 64
-        ? ORCHESTRATOR_HOST
-        : undefined;
-    const effectiveAccessMode = accessMode ?? 'write';
-    let finalTask = args.task;
-    if (effectiveAccessMode === 'read-only') {
-      finalTask = `${finalTask}${READ_ONLY_PROTOCOL}`;
-    }
+    const sourceHost = resolveOrchestratorHost(args.sourceHost);
+    const sourceConversationId = resolveSourceConversationId(args.sourceConversationId, sourceHost);
+    // 兼容旧版 Bridge。新版 Bridge 还会按默认或继承的模式补齐约束。
+    let finalTask = withAccessProtocol(args.task, accessMode);
     if (enforce) {
       finalTask = `${finalTask}${ANTI_GUESS_PROTOCOL}`;
     }
@@ -787,7 +789,7 @@ async function handleToolCall(toolName, args = {}) {
         task: finalTask,
         cwd: args.cwd,
         sourceConversationId,
-        ...(sourceHost ? { sourceHost } : {}),
+        sourceHost,
         title: args.title,
         forceNewSession: args.forceNewSession === true,
         ...(accessMode ? { accessMode } : {}),
@@ -809,7 +811,7 @@ async function handleToolCall(toolName, args = {}) {
   if (toolName === 'dsh_resume') {
     const wait = args.wait !== false;
     const accessMode = args.accessMode === 'read-only' ? 'read-only' : args.accessMode === 'write' ? 'write' : undefined;
-    const finalMessage = accessMode === 'read-only' ? `${args.message}${READ_ONLY_PROTOCOL}` : args.message;
+    const finalMessage = withAccessProtocol(args.message, accessMode);
     // 同步等待上限动态联动：与 dsh_run 同一套解析（显式 > /health > 本地配置 > 600s）
     const explicitTimeoutMs = Number.isInteger(args.timeoutMs) && args.timeoutMs > 0 ? args.timeoutMs : undefined;
     const syncPlan = wait ? planSyncHttpTimeout(await resolveSyncTimeout(explicitTimeoutMs)) : null;
@@ -880,6 +882,7 @@ rl.on('line', (line) => {
   (async () => {
     try {
       if (method === 'initialize') {
+        clientHost = identifyClientHost(params?.clientInfo?.name);
         const protocolVersion = params?.protocolVersion || '2024-11-05';
         writeMessage({
           jsonrpc: '2.0',
