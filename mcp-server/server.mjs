@@ -33,7 +33,7 @@ import {
 } from './shared.mjs';
 
 const SERVER_NAME = 'dsh-executor';
-const SERVER_VERSION = '1.0.7';
+const SERVER_VERSION = '1.0.8';
 const WAIT_SCRIPT_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'wait.mjs');
 
 /** 桥接端热生效配置的本地回退路径（与 dsh-live-bridge 的 CONFIG_FILE_PATH 对齐） */
@@ -211,8 +211,8 @@ async function resolveSyncTimeout(explicitTimeoutMs) {
   }
   let health = null;
   try {
-    // /health 免 token 且体量很小；失败（未启动/版本过旧）不阻断派发，直接走下一优先级
-    health = await callBridge('GET', '/health', undefined, HEALTH_PROBE_TIMEOUT_MS);
+    // /health 免 token 且体量很小；轻探活跳过技能扫描，失败不阻断派发，直接走下一优先级
+    health = await callBridge('GET', '/health?includeSkills=0', undefined, HEALTH_PROBE_TIMEOUT_MS);
   } catch {
     health = null;
   }
@@ -284,17 +284,25 @@ const TOOLS = [
   {
     name: 'dsh_status',
     description:
-      '两种用法：① 不传 sessionId 时，检查本机 DSH 桌面端实时桥健康状态，返回 DSH 版本、DSH 设置页当前生效的外包配置（默认模型/推理强度/会话复用与有效期/同步超时/默认访问模式）、当前编排端来源、已配置 MCP 服务清单（如 netcatty/dbx/apipost）、可用模型列表、已注册工作区及（传 sourceConversationId 时）当前来源会话已关联的历史 DSH 会话；② 传入 sessionId 时，查询该异步/长任务的实时进度或最终完成报告（支持可选 waitMs 长轮询）。',
+      '两种用法：① 不传 sessionId 时，检查本机 DSH 桌面端实时桥健康状态，返回 DSH 版本、DSH 设置页当前生效的外包配置（默认模型/推理强度/会话复用与有效期/同步超时/默认访问模式）、当前编排端来源、已配置 MCP 服务清单（如 netcatty/dbx/apipost）、已安装 Skill 清单（名称与一句话简介，传 cwd 时含项目级技能）、可用模型列表、已注册工作区及（传 sourceConversationId 时）当前来源会话已关联的历史 DSH 会话；② 传入 sessionId 时，查询该异步/长任务的实时进度或最终完成报告（支持可选 waitMs 长轮询）。',
     inputSchema: {
       type: 'object',
       properties: {
         sessionId: {
           type: 'string',
-          description: '可选：要查询进度或结果的 DSH 会话 ID；省略则返回整个实时桥的健康状态、已配置 MCP 与模型/工作区列表。',
+          description: '可选：要查询进度或结果的 DSH 会话 ID；省略则返回整个实时桥的健康状态、已配置 MCP、已安装 Skill 与模型/工作区列表。',
         },
         sourceConversationId: {
           type: 'string',
           description: '省略 sessionId 时按来源会话 ID 查找关联会话。Codex 缺省取 MCP 进程的 CODEX_THREAD_ID。',
+        },
+        cwd: {
+          type: 'string',
+          description: '可选（省略 sessionId 时生效）：项目工作区绝对路径，传入后同时探测该项目目录下挂载的项目级 Skill。',
+        },
+        includeSkills: {
+          type: 'boolean',
+          description: '可选（省略 sessionId 时生效）：是否在返回中透传 DSH 已安装 Skill 清单（默认 true；传 false 可省略以精简输出）。',
         },
         waitMs: {
           type: 'number',
@@ -491,11 +499,18 @@ async function handleToolCall(toolName, args = {}) {
       return { text: formatRunReport(res), isError: res.status === 'ERROR' };
     }
 
-    // 省略 sessionId 时，返回整个 DSH 桌面端实时桥的健康状态、版本、默认配置、写锁、已配 MCP、关联历史会话、模型与工作区列表
+    // 省略 sessionId 时，返回整个 DSH 桌面端实时桥的健康状态、版本、默认配置、写锁、已配 MCP、已安装 Skill、关联历史会话、模型与工作区列表
     const sourceHost = resolveOrchestratorHost();
     const convResolved = resolveSourceConversationId(args.sourceConversationId, sourceHost);
     const convId = convResolved.id;
-    const healthEndpoint = convId ? `/health?${new URLSearchParams({ sourceConversationId: convId }).toString()}` : '/health';
+    const queryCwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : '';
+    const includeSkills = args.includeSkills !== false;
+    const healthParams = new URLSearchParams();
+    if (convId) healthParams.set('sourceConversationId', convId);
+    if (queryCwd) healthParams.set('cwd', queryCwd);
+    if (!includeSkills) healthParams.set('includeSkills', '0');
+    const healthQuery = healthParams.toString();
+    const healthEndpoint = healthQuery ? `/health?${healthQuery}` : '/health';
     const health = await callBridge('GET', healthEndpoint, undefined, 5000);
     let modelsText = '';
     try {
@@ -517,6 +532,17 @@ async function handleToolCall(toolName, args = {}) {
     const mcpText = (health.mcpServers || [])
       .map((m) => `- ${m.name} (${m.transport || 'unknown'}${m.source === 'config+runtime' ? ', 已激活' : ''})`)
       .join('\n');
+    const rawSkills = includeSkills && Array.isArray(health.skills) ? health.skills : [];
+    const customSkillLines = rawSkills
+      .filter((s) => s && s.name && s.source !== 'bundled')
+      .map((s) => `- ${s.name}${s.source ? ` [${s.source}]` : ''}: ${s.description || '（无简介）'}`);
+    const bundledSkillNames = rawSkills
+      .filter((s) => s && s.name && s.source === 'bundled')
+      .map((s) => s.name);
+    if (bundledSkillNames.length > 0) {
+      customSkillLines.push(`- （DSH 内置技能）: ${bundledSkillNames.join(', ')}`);
+    }
+    const skillsText = customSkillLines.join('\n');
     const convSessionsText = (health.conversationSessions || [])
       .map(
         (s) =>
@@ -600,6 +626,9 @@ async function handleToolCall(toolName, args = {}) {
     }
     if (mcpText) {
       outLines.push('', 'DSH 已配置 MCP 服务（可直接委派 DSH 调用，无需主模型代劳）:', mcpText);
+    }
+    if (skillsText) {
+      outLines.push('', 'DSH 已安装 Skill 清单（可直接指挥 DSH 调用，无需编排端重复安装）:', skillsText);
     }
     if (convSessionsText) {
       outLines.push('', '当前来源会话已关联的 DSH 会话（继续处理请优先原地续写）:', convSessionsText);

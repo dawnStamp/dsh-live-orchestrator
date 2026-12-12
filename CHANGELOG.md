@@ -2,6 +2,15 @@
 
 本文档记录 `dsh-live-orchestrator` 每个版本的可见变更。版本号遵循语义化版本规范（Semantic Versioning）。
 
+## [1.0.8] - 2026-12-13
+
+### 新增
+- **`dsh_status` 透传 DSH 已安装 Skill 清单**：仿照已配置 MCP 清单透传机制，桥接层 `GET /health` 与设置页状态接口新增 `skills` 字段，MCP 端 `dsh_status` 新增可选参数 `cwd`（探测项目级技能）与 `includeSkills`（默认 `true`，传 `false` 可精简跳过）。优先读取 DSH 原生 `skills` 服务（含默认预设 scope 视角），并在旧版宿主无该服务时自动回退扫描 `~/.dsh/skills`、`~/.agents/skills` 及工作区级 `.dsh/skills`、`.agents/skills`，仅透出技能名称、来源与裁剪后的单行一句话简介（内置 `bundled` 技能折叠展示），让编排端无需重复安装执行类技能即可准确指挥 DSH 调用。
+
+### 变更
+- **拆分 `lib/index.js` 为模块化架构**：将原 3700+ 行单文件按职责拆分为独立 DSH 宿主适配层（`lib/dsh-adapter.js`）、会话与写锁管理（`lib/session-manager.js`）、报告落盘与 Git 审计（`lib/report-store.js`）、轮次追踪与应急兜底（`lib/turn-executor.js`）及 loopback HTTP 路由（`lib/http-routes.js`），`lib/index.js` 收敛为薄入口装配层，全程保持零第三方依赖与现有接口协议完全兼容。
+- 同步补充 `src/shared/types.ts` 中 `UiState.skills` 类型定义，并更新 `skill/dsh-live-orchestrator/SKILL.md` 说明在 `dsh_status` 中核对 DSH 已安装技能清单。
+
 ## [1.0.7] - 2026-12-12
 
 ### 新增

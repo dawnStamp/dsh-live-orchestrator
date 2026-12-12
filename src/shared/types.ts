@@ -125,6 +125,14 @@ export interface CwdLockRow {
   stalled: boolean;
 }
 
+export interface InstalledSkillRow {
+  name: string;
+  description: string;
+  source: string;
+  modelInvocable?: boolean;
+  userInvocable?: boolean;
+}
+
 export interface UiState {
   ok: true;
   bridge: { name: string; version: string; host: string; port: number; listenUrl: string };
@@ -150,6 +158,7 @@ export interface UiState {
   /** DSH 当前的新会话默认预设（读取不到为 null） */
   presetsDefaultId?: string | null;
   mcpServers: Array<{ name: string; transport: string; source: string }>;
+  skills?: InstalledSkillRow[];
   activeTasks: ActiveTaskRow[];
   cwdLocks: CwdLockRow[];
   reports: {
