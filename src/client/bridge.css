@@ -797,10 +797,16 @@
   padding: 13px 16px;
   min-height: 48px;
 }
-.lb-cell + .lb-cell {
+.lb-cell + .lb-cell,
+.lb-cell + .lb-slider-cell,
+.lb-slider-cell + .lb-cell,
+.lb-slider-cell + .lb-slider-cell {
   position: relative;
 }
-.lb-cell + .lb-cell::before {
+.lb-cell + .lb-cell::before,
+.lb-cell + .lb-slider-cell::before,
+.lb-slider-cell + .lb-cell::before,
+.lb-slider-cell + .lb-slider-cell::before {
   content: "";
   position: absolute;
   top: 0;
@@ -907,9 +913,175 @@
   max-width: 260px;
 }
 .lb-input-num {
-  width: 88px;
-  text-align: right;
+  width: 80px;
+  text-align: center;
   font-variant-numeric: tabular-nums;
+  -moz-appearance: textfield;
+}
+.lb-input-num::-webkit-outer-spin-button,
+.lb-input-num::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+/* 统一单行数值框（内嵌单位）：与 32px 控件等高同圆角，可单独使用或与右侧 Toggle 并排 */
+.lb-num-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  width: 96px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--lb-border);
+  background: var(--lb-card-alt);
+  box-sizing: border-box;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+}
+.lb-num-field-wide {
+  width: 112px;
+}
+.lb-num-field:focus-within {
+  border-color: var(--lb-accent);
+  box-shadow: 0 0 0 3px var(--lb-focus-ring);
+  background: var(--lb-card);
+}
+.lb-settings input.lb-num-field-input {
+  flex: 1 1 0;
+  min-width: 0;
+  width: 0;
+  min-height: 0;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: var(--lb-fg);
+  -moz-appearance: textfield;
+}
+.lb-settings input.lb-num-field-input:focus {
+  border: none;
+  box-shadow: none;
+  background: transparent;
+}
+.lb-settings input.lb-num-field-input::-webkit-outer-spin-button,
+.lb-settings input.lb-num-field-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.lb-num-field-unit {
+  color: var(--lb-muted);
+  font-size: 12px;
+  user-select: none;
+  flex-shrink: 0;
+}
+/* 带开关的数值行右侧组合：数值框与 Toggle 紧凑并排 */
+.lb-toggle-num {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+/* 方案 F：细轨滑块设置项（标题/读数/开关在顶行，细轨滑块在下行，带进度填充） */
+.lb-slider-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 16px;
+}
+.lb-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.lb-slider-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.lb-slider-value {
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--lb-accent);
+  white-space: nowrap;
+}
+.lb-slider-value-off {
+  color: var(--lb-muted);
+  font-weight: 500;
+}
+.lb-slider-track-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.lb-slider-bound {
+  font-size: 11px;
+  color: var(--lb-subtle);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.lb-settings input[type="range"].lb-range {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  min-height: 0;
+  height: 4px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--lb-accent) var(--lb-slider-pct, 0%),
+    color-mix(in srgb, var(--lb-fg) 14%, transparent) var(--lb-slider-pct, 0%)
+  );
+  outline: none;
+  cursor: pointer;
+}
+.lb-settings input[type="range"].lb-range:focus {
+  border: none;
+  box-shadow: none;
+  background: linear-gradient(
+    to right,
+    var(--lb-accent) var(--lb-slider-pct, 0%),
+    color-mix(in srgb, var(--lb-fg) 14%, transparent) var(--lb-slider-pct, 0%)
+  );
+}
+.lb-settings input[type="range"].lb-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--lb-card);
+  border: 2px solid var(--lb-accent);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.24);
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+.lb-settings input[type="range"].lb-range::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+}
+.lb-settings input[type="range"].lb-range:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px var(--lb-focus-ring), 0 1px 3px rgba(15, 23, 42, 0.24);
+}
+.lb-settings input[type="range"].lb-range::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--lb-card);
+  border: 2px solid var(--lb-accent);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.24);
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
 }
 /* 路径/模板输入：足够宽度，窄屏优雅折行 */
 .lb-input-path {
@@ -1104,49 +1276,6 @@
   font-size: 11px;
   font-weight: 550;
   overflow-wrap: anywhere;
-}
-
-/* iOS 快捷档位胶囊：开关启用后展开，点击即套用对应数值 */
-.lb-chips {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 10px 16px 14px;
-  border-top: 1px solid var(--lb-divider);
-}
-.lb-chip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 28px;
-  padding: 0 12px;
-  border-radius: 999px;
-  border: 1px solid var(--lb-border);
-  background: var(--lb-card-alt);
-  color: var(--lb-muted);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.12s ease;
-}
-.lb-chip:hover:not(:disabled) {
-  color: var(--lb-fg);
-  border-color: color-mix(in srgb, var(--lb-fg) 22%, transparent);
-}
-.lb-chip:active:not(:disabled) {
-  transform: scale(0.98);
-}
-.lb-chip-active {
-  color: var(--lb-accent);
-  border-color: color-mix(in srgb, var(--lb-accent) 45%, transparent);
-  background: color-mix(in srgb, var(--lb-accent) 13%, transparent);
-  font-weight: 600;
-}
-.lb-chip-input {
-  width: 92px;
-  flex: none;
 }
 
 /* 编排端一键接入 */

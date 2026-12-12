@@ -32,6 +32,8 @@ export interface BridgeConfig {
   autoCreateWorkspace: boolean;
   defaultTimeoutSec: number;
   defaultStallTimeoutSec: number;
+  /** 桌面端挂起权限审批/提问弹窗后提前唤醒编排端的秒数（0 表示关闭） */
+  pendingInputNotifySec: number;
   inlineSummaryLimit: number;
   defaultAccessMode: AccessMode;
   /** 超长报告目录；空串表示使用默认 ~/.dsh/live-bridge-reports */
@@ -107,6 +109,8 @@ export interface ActiveTaskRow {
   elapsedMs: number;
   idleSec: number;
   stalled: boolean;
+  waitingInput?: boolean;
+  pendingInputSec?: number;
   activeSubagentCount?: number;
   activeJobCount?: number;
   pendingInputCount?: number;

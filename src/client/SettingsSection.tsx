@@ -24,23 +24,27 @@ const BUILTIN_PRESETS = {
 /** 报告文件名默认模板（与后端一致） */
 const DEFAULT_REPORT_TEMPLATE = "{sessionId}-{timestamp}.md";
 
-/** 复用有效期快捷档位（分钟）与开启时的默认值 */
+/** 复用有效期、待审批快速唤醒、卡死熔断开启时的默认值 */
 const REUSE_DEFAULT_MINUTES = 120;
-const REUSE_PRESETS: Array<{ label: string; minutes: number }> = [
-  { label: "30 分钟", minutes: 30 },
-  { label: "2 小时", minutes: 120 },
-  { label: "6 小时", minutes: 360 },
-  { label: "24 小时", minutes: 1440 },
-];
-
-/** 卡死熔断快捷档位（秒）与开启时的默认值 */
+const PENDING_INPUT_DEFAULT_SEC = 10;
 const STALL_DEFAULT_SEC = 180;
-const STALL_PRESETS: Array<{ label: string; seconds: number }> = [
-  { label: "60 秒", seconds: 60 },
-  { label: "120 秒", seconds: 120 },
-  { label: "180 秒", seconds: 180 },
-  { label: "300 秒", seconds: 300 },
-  { label: "600 秒", seconds: 600 },
+
+/** 与后端 computeScaledOffloadPreview 一致的等比首尾预览估算，供设置页实时展示 */
+function calcOffloadPreview(limit: number): { head: number; tail: number; total: number } {
+  const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.round(limit) : 8000;
+  const step = safeLimit >= 8000 ? 500 : 100;
+  const snap = (v: number) => Math.max(200, Math.round(v / step) * step);
+  const head = Math.min(snap(safeLimit * 0.375), Math.floor(safeLimit * 0.45));
+  const tail = Math.min(snap(safeLimit * 0.425), Math.floor(safeLimit * 0.5));
+  return { head, tail, total: head + tail };
+}
+
+/** 超长回复自动存盘的直观档位（落盘时首尾预览随上限等比例缩放） */
+const SUMMARY_LIMIT_PRESETS: Array<{ value: string; label: string; hint: string }> = [
+  { value: "4000", label: "精简（约 4 千字符）", hint: "落盘预览：头 1,500 + 尾 1,700（共 3,200 字符）" },
+  { value: "8000", label: "标准（约 8 千字符 · 推荐）", hint: "落盘预览：头 3,000 + 尾 3,500（共 6,500 字符）" },
+  { value: "12000", label: "较宽（约 1.2 万字符）", hint: "落盘预览：头 4,500 + 尾 5,000（共 9,500 字符）" },
+  { value: "16000", label: "宽松（约 1.6 万字符）", hint: "落盘预览：头 6,000 + 尾 7,000（共 13,000 字符）" },
 ];
 
 /** 刷新按钮最少旋转时长（毫秒）：本地请求极快时也让动画完整播完一圈 */
@@ -54,6 +58,7 @@ type NumericField =
   | "reuseMaxIdleMinutes"
   | "defaultTimeoutSec"
   | "defaultStallTimeoutSec"
+  | "pendingInputNotifySec"
   | "inlineSummaryLimit"
   | "offloadHeadChars"
   | "offloadTailChars"
@@ -68,6 +73,7 @@ function toForm(config: BridgeConfig): FormValue {
     reuseMaxIdleMinutes: String(config.reuseMaxIdleMinutes),
     defaultTimeoutSec: String(config.defaultTimeoutSec),
     defaultStallTimeoutSec: String(config.defaultStallTimeoutSec),
+    pendingInputNotifySec: String(config.pendingInputNotifySec ?? PENDING_INPUT_DEFAULT_SEC),
     inlineSummaryLimit: String(config.inlineSummaryLimit),
     offloadHeadChars: String(config.offloadHeadChars),
     offloadTailChars: String(config.offloadTailChars),
@@ -92,6 +98,7 @@ function fromForm(form: FormValue, sticky: BridgeConfig): BridgeConfig {
     autoCreateWorkspace: form.autoCreateWorkspace,
     defaultTimeoutSec: num(form.defaultTimeoutSec, sticky.defaultTimeoutSec),
     defaultStallTimeoutSec: num(form.defaultStallTimeoutSec, sticky.defaultStallTimeoutSec),
+    pendingInputNotifySec: num(form.pendingInputNotifySec, sticky.pendingInputNotifySec ?? PENDING_INPUT_DEFAULT_SEC),
     inlineSummaryLimit: num(form.inlineSummaryLimit, sticky.inlineSummaryLimit),
     defaultAccessMode: form.defaultAccessMode,
     reportDir: form.reportDir.trim(),
@@ -165,6 +172,101 @@ function Toggle(props: { checked: boolean; onChange: (next: boolean) => void; la
       <input type="checkbox" checked={props.checked} onChange={(event) => props.onChange(event.target.checked)} />
       <span className="lb-switch-track" aria-hidden="true" />
     </label>
+  );
+}
+
+/** 单位内嵌的紧凑数值输入框：与 32px 控件等高同圆角，避免单位外飘 */
+function NumField(props: {
+  value: string;
+  unit: string;
+  min: number;
+  max: number;
+  ariaLabel: string;
+  wide?: boolean;
+  onChange: (next: string) => void;
+}) {
+  return (
+    <label className={`lb-num-field${props.wide ? " lb-num-field-wide" : ""}`}>
+      <input
+        type="number"
+        min={props.min}
+        max={props.max}
+        className="lb-num-field-input"
+        value={props.value}
+        aria-label={props.ariaLabel}
+        onChange={(event) => props.onChange(event.target.value)}
+      />
+      <span className="lb-num-field-unit">{props.unit}</span>
+    </label>
+  );
+}
+
+/** 把秒数格式化成易读的中文时长（如 10 秒、1 分 30 秒、10 分钟） */
+function formatHumanDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "已关闭";
+  const rounded = Math.round(seconds);
+  if (rounded < 60) return `${rounded} 秒`;
+  const m = Math.floor(rounded / 60);
+  const s = rounded % 60;
+  return s === 0 ? `${m} 分钟` : `${m} 分 ${s} 秒`;
+}
+
+/** 方案 F：细轨滑块时长项（支持按整数分钟或整数秒步进滑动，带填充进度条与可选开关） */
+function DurationSliderCell(props: {
+  title: string;
+  note: string;
+  valueSec: string;
+  unit: "m" | "s";
+  min: number;
+  max: number;
+  minLabel: string;
+  maxLabel: string;
+  enabled: boolean;
+  canDisable?: boolean;
+  onToggle?: (next: boolean) => void;
+  onChangeSec: (nextSec: string) => void;
+}) {
+  const { title, note, valueSec, unit, min, max, minLabel, maxLabel, enabled, canDisable, onToggle, onChangeSec } = props;
+  const rawSec = Number(valueSec) || 0;
+  const unitVal = unit === "m" ? Math.round(rawSec / 60) : Math.round(rawSec);
+  const sliderVal = Math.min(max, Math.max(min, unitVal || min));
+  const pct = max > min ? ((sliderVal - min) / (max - min)) * 100 : 0;
+
+  return (
+    <div className="lb-slider-cell">
+      <div className="lb-slider-head">
+        <div className="lb-cell-text">
+          <span className="lb-cell-title">{title}</span>
+          <span className="lb-cell-note">{note}</span>
+        </div>
+        <div className="lb-slider-right">
+          <span className={`lb-slider-value${enabled ? "" : " lb-slider-value-off"}`}>
+            {enabled ? formatHumanDuration(rawSec) : "已关闭"}
+          </span>
+          {canDisable && onToggle && <Toggle checked={enabled} onChange={onToggle} label={title} />}
+        </div>
+      </div>
+      {enabled && (
+        <div className="lb-slider-track-row">
+          <span className="lb-slider-bound">{minLabel}</span>
+          <input
+            type="range"
+            className="lb-range"
+            min={min}
+            max={max}
+            step={1}
+            value={sliderVal}
+            aria-label={title}
+            style={{ "--lb-slider-pct": `${pct.toFixed(1)}%` } as React.CSSProperties}
+            onChange={(event) => {
+              const v = Number(event.target.value);
+              onChangeSec(String(unit === "m" ? v * 60 : v));
+            }}
+          />
+          <span className="lb-slider-bound">{maxLabel}</span>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -305,11 +407,13 @@ export function BridgeSettings() {
   const catalog = state?.models ?? null;
   const catalogError = catalog ? null : state?.modelsError ?? null;
 
-  // 复用有效期 / 卡死熔断都以「0 = 不限制」为底层语义，这里换算成开关状态供 UI 使用
+  // 复用有效期 / 待审批快速唤醒 / 卡死熔断以显式 "0" 表示关闭；编辑中清空输入框不会误关开关
   const reuseMinutes = Number(form?.reuseMaxIdleMinutes) || 0;
-  const reuseLimitEnabled = reuseMinutes > 0;
+  const reuseLimitEnabled = form !== null && form.reuseMaxIdleMinutes.trim() !== "0";
+  const pendingInputSeconds = Number(form?.pendingInputNotifySec) || 0;
+  const pendingInputEnabled = form !== null && form.pendingInputNotifySec.trim() !== "0";
   const stallSeconds = Number(form?.defaultStallTimeoutSec) || 0;
-  const stallEnabled = stallSeconds > 0;
+  const stallEnabled = form !== null && form.defaultStallTimeoutSec.trim() !== "0";
 
   /**
    * 预设下拉选项：以 DSH 实时列表为准，与内置四预设按 id 去重合并（实时名优先），
@@ -328,6 +432,18 @@ export function BridgeSettings() {
     if (current && !rows.has(current)) rows.set(current, { id: current, label: "自定义预设" });
     return [...rows.values()];
   }, [state?.presets, form?.defaultAgentPreset]);
+
+  /** 超长回复自动存盘档位选项：兼容保留配置文件中已有的非预设自定义值 */
+  const summaryLimitOptions = useMemo(() => {
+    const current = form?.inlineSummaryLimit.trim() || "";
+    if (!current || SUMMARY_LIMIT_PRESETS.some((item) => item.value === current)) {
+      return SUMMARY_LIMIT_PRESETS;
+    }
+    return [
+      ...SUMMARY_LIMIT_PRESETS,
+      { value: current, label: `自定义（${current} 字符）`, hint: "沿用当前配置文件中的自定义阈值" },
+    ];
+  }, [form?.inlineSummaryLimit]);
 
   /** 实际生效的报告目录：留空时用后端解析出的默认目录 */
   const effectiveReportDir = form?.reportDir.trim() || state?.reports?.dir || "~/.dsh/live-bridge-reports";
@@ -522,12 +638,30 @@ export function BridgeSettings() {
   const activeTasks = state.activeTasks ?? [];
   const cwdLocks = state.cwdLocks ?? [];
   const hosts: HostInstallRow[] = state.hosts ?? [];
-  const host = hosts.find((item) => item.id === selectedHostId) ?? hosts[0];
+  // 未手动切换时，优先默认选中已接入或已检测到本机目录的客户端
+  const host =
+    hosts.find((item) => item.id === selectedHostId) ??
+    hosts.find((item) => item.mcpInstalled || item.skillInstalled) ??
+    hosts.find((item) => item.detected) ??
+    hosts[0];
   const fullyReady = host?.mcpInstalled && host.mcpUpToDate && host.skillInstalled;
   const installLabel = !host?.mcpInstalled ? "一键接入" : fullyReady ? "重新写入" : "更新配置";
   const hasActivity = activeTasks.length > 0 || cwdLocks.length > 0;
   const reportCount = state.reports?.fileCount ?? 0;
   const convCount = state.convMap?.count ?? 0;
+
+  const hostsOverview = hosts
+    .map((item) => {
+      const shortName = item.id === "antigravity" ? "Antigravity" : item.id === "codex" ? "Codex" : item.name;
+      const ready = item.mcpInstalled && item.mcpUpToDate && item.skillInstalled;
+      const status = ready
+        ? "已就绪"
+        : item.mcpInstalled || item.skillInstalled
+          ? "待更新"
+          : "未接入";
+      return `${shortName} ${status}`;
+    })
+    .join(" · ");
 
   const describeHostState = (host: HostInstallRow): string => {
     const mcpLabel = host.mcpInstalled
@@ -643,6 +777,7 @@ export function BridgeSettings() {
               note={<span className="lb-host-path">{state.serverPath}</span>}
             />
           )}
+          {hosts.length > 1 && <p className="lb-row-footnote">接入概览：{hostsOverview}</p>}
         </Group>
       )}
       <Group title="执行模型与预设">
@@ -727,41 +862,28 @@ export function BridgeSettings() {
             label="自动复用空闲会话"
           />
         </Cell>
-        {/* 自动复用关闭时有效期无意义，整块收起 */}
+        {/* 自动复用关闭时有效期无意义，整行收起 */}
         {form.autoReuseSession && (
-          <>
-            <Cell title="限制复用有效期" note="关闭时不限空闲时长；开启后超期自动新建会话">
+          <Cell title="限制复用有效期" note="开启后空闲超期自动新建会话，关闭时不限时长">
+            <div className="lb-toggle-num">
+              {reuseLimitEnabled && (
+                <NumField
+                  value={form.reuseMaxIdleMinutes}
+                  unit="分钟"
+                  min={1}
+                  max={525600}
+                  wide
+                  ariaLabel="复用有效期分钟数"
+                  onChange={(next) => update("reuseMaxIdleMinutes", next)}
+                />
+              )}
               <Toggle
                 checked={reuseLimitEnabled}
                 onChange={(next) => update("reuseMaxIdleMinutes", next ? String(reuseMinutes || REUSE_DEFAULT_MINUTES) : "0")}
                 label="限制复用有效期"
               />
-            </Cell>
-            {reuseLimitEnabled && (
-              <div className="lb-chips">
-                {REUSE_PRESETS.map((preset) => (
-                  <button
-                    key={preset.minutes}
-                    type="button"
-                    className={`lb-chip${reuseMinutes === preset.minutes ? " lb-chip-active" : ""}`}
-                    onClick={() => update("reuseMaxIdleMinutes", String(preset.minutes))}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-                <input
-                  type="number"
-                  min={1}
-                  max={525600}
-                  className="lb-input-num lb-chip-input"
-                  value={form.reuseMaxIdleMinutes}
-                  aria-label="复用有效期分钟数"
-                  onChange={(event) => update("reuseMaxIdleMinutes", event.target.value)}
-                />
-                <span className="lb-unit">分钟</span>
-              </div>
-            )}
-          </>
+            </div>
+          </Cell>
         )}
         <Cell title="自动创建工作区" note="cwd 未建工作区时自动创建">
           <Toggle
@@ -773,58 +895,61 @@ export function BridgeSettings() {
       </Group>
 
       <Group title="超时与报告落盘">
-        <Cell title="同步等待上限" note="30 ~ 3600 秒">
-          <input
-            type="number"
-            min={30}
-            max={3600}
-            className="lb-input-num"
-            value={form.defaultTimeoutSec}
-            onChange={(event) => update("defaultTimeoutSec", event.target.value)}
-          />
-          <span className="lb-unit">秒</span>
-        </Cell>
-        <Cell title="卡死熔断保护" note="开启后，仅当主会话及子代理树、活跃后台任务均长时间无新进展时回报 STALLED，不强杀会话">
-          <Toggle
-            checked={stallEnabled}
-            onChange={(next) => update("defaultStallTimeoutSec", next ? String(stallSeconds || STALL_DEFAULT_SEC) : "0")}
-            label="卡死熔断保护"
-          />
-        </Cell>
-        {stallEnabled && (
-          <div className="lb-chips">
-            {STALL_PRESETS.map((preset) => (
-              <button
-                key={preset.seconds}
-                type="button"
-                className={`lb-chip${stallSeconds === preset.seconds ? " lb-chip-active" : ""}`}
-                onClick={() => update("defaultStallTimeoutSec", String(preset.seconds))}
-              >
-                {preset.label}
-              </button>
-            ))}
-            <input
-              type="number"
-              min={10}
-              max={3600}
-              className="lb-input-num lb-chip-input"
-              value={form.defaultStallTimeoutSec}
-              aria-label="卡死熔断秒数"
-              onChange={(event) => update("defaultStallTimeoutSec", event.target.value)}
-            />
-            <span className="lb-unit">秒</span>
-          </div>
-        )}
-        <Cell title="内联摘要上限" note="1000 ~ 200000 字符">
-          <input
-            type="number"
-            min={1000}
-            max={200000}
-            className="lb-input-num"
+        <DurationSliderCell
+          title="同步等待上限"
+          note="单轮最长同步等待时长，按整分钟步进（1 ~ 30 分钟）"
+          valueSec={form.defaultTimeoutSec}
+          unit="m"
+          min={1}
+          max={30}
+          minLabel="1 分钟"
+          maxLabel="30 分钟"
+          enabled
+          onChangeSec={(next) => update("defaultTimeoutSec", next)}
+        />
+        <DurationSliderCell
+          title="待审批快速唤醒"
+          note="桌面端挂起审批或提问弹窗时提前通知编排端，按整秒步进"
+          valueSec={form.pendingInputNotifySec}
+          unit="s"
+          min={5}
+          max={120}
+          minLabel="5 秒"
+          maxLabel="2 分钟"
+          enabled={pendingInputEnabled}
+          canDisable
+          onToggle={(next) =>
+            update("pendingInputNotifySec", next ? String(pendingInputSeconds || PENDING_INPUT_DEFAULT_SEC) : "0")
+          }
+          onChangeSec={(next) => update("pendingInputNotifySec", next)}
+        />
+        <DurationSliderCell
+          title="卡死熔断保护"
+          note="主会话、子代理与后台任务均无进展时回报 STALLED，按整分钟步进"
+          valueSec={form.defaultStallTimeoutSec}
+          unit="m"
+          min={1}
+          max={15}
+          minLabel="1 分钟"
+          maxLabel="15 分钟"
+          enabled={stallEnabled}
+          canDisable
+          onToggle={(next) => update("defaultStallTimeoutSec", next ? String(stallSeconds || STALL_DEFAULT_SEC) : "0")}
+          onChangeSec={(next) => update("defaultStallTimeoutSec", next)}
+        />
+        <Cell
+          title="超长回复自动存盘"
+          note={(() => {
+            const pv = calcOffloadPreview(Number(form.inlineSummaryLimit));
+            return `超出后自动存为报告文件并等比回传首尾预览（头 ${pv.head.toLocaleString()} + 尾 ${pv.tail.toLocaleString()} = ${pv.total.toLocaleString()} 字符）`;
+          })()}
+        >
+          <IosSelect
+            ariaLabel="超长回复自动存盘档位"
             value={form.inlineSummaryLimit}
-            onChange={(event) => update("inlineSummaryLimit", event.target.value)}
+            options={summaryLimitOptions}
+            onChange={(next) => update("inlineSummaryLimit", next)}
           />
-          <span className="lb-unit">字符</span>
         </Cell>
         <Cell
           title="超长报告目录"
@@ -891,26 +1016,24 @@ export function BridgeSettings() {
           报告落点：<code className="lb-inline-code">{reportExamplePath}</code>
         </p>
         <Cell title="报告最多保留份数" note="超长报告超出此份数时自动删除最旧文件，避免占满磁盘">
-          <input
-            type="number"
+          <NumField
+            value={form.maxReportFiles}
+            unit="份"
             min={10}
             max={2000}
-            className="lb-input-num"
-            value={form.maxReportFiles}
-            onChange={(event) => update("maxReportFiles", event.target.value)}
+            ariaLabel="报告最多保留份数"
+            onChange={(next) => update("maxReportFiles", next)}
           />
-          <span className="lb-unit">份</span>
         </Cell>
         <Cell title="复用映射最多保留" note="会话关联索引的最大记录数，仅用于自动续写匹配，不删 DSH 会话">
-          <input
-            type="number"
+          <NumField
+            value={form.maxConvMapEntries}
+            unit="条"
             min={20}
             max={2000}
-            className="lb-input-num"
-            value={form.maxConvMapEntries}
-            onChange={(event) => update("maxConvMapEntries", event.target.value)}
+            ariaLabel="复用映射最多保留条数"
+            onChange={(next) => update("maxConvMapEntries", next)}
           />
-          <span className="lb-unit">条</span>
         </Cell>
       </Group>
 
@@ -925,7 +1048,11 @@ export function BridgeSettings() {
                     {task.accessMode === "write" ? "写锁独占" : "只读并发"} · {formatDuration(task.elapsedMs)}
                     {task.activeSubagentCount ? ` · ${task.activeSubagentCount} 个子代理运行中` : ""}
                     {task.activeJobCount ? ` · ${task.activeJobCount} 个后台任务` : ""}
-                    {task.pendingInputCount ? " · 等待桌面端确认" : ""}
+                    {task.pendingInputCount
+                      ? task.pendingInputSec
+                        ? ` · 等待桌面端确认 ${task.pendingInputSec}s`
+                        : " · 等待桌面端确认"
+                      : ""}
                     {task.stalled ? ` · 已卡顿 ${task.idleSec}s` : ""}
                   </span>
                 </div>

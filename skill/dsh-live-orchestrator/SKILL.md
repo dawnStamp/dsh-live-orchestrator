@@ -28,8 +28,8 @@ description: 仅在用户调用 /dsh-live-orchestrator、明确要求由 DSH 执
 - **Antigravity**：使用 `run_command`（`WaitMsBeforeAsync: 500`、`NotificationTimeoutSeconds: 1200`）。宿主支持完成通知时可结束本轮，收到通知后读取报告。
 - **Codex**：使用 `exec_command` 启动脚本。若返回命令进程的 `session_id`，用 `write_stdin` 传空 `chars` 和较长的 `yield_time_ms` 等待同一进程退出。不要混用命令进程 ID 与 DSH 会话 ID，不提前结束回复，不反复启动脚本或短轮询。
 - 按输出中的 `STATUS` 判断结果。脚本不可用时用 `dsh_status(sessionId, waitMs=60000)` 长等待。`RUNNING` 或 `TIMEOUT` 表示仍需收取结果，不重新派单。
-- `NEED_INPUT` 时从已有上下文答复，需业务决策时询问用户，再原会话续聊。`STALLED` 时检查 `PENDING_INPUTS`、`BLOCK_REASON`、子代理和后台任务，说明阻塞及接管位置。仅在用户授权后调用 `dsh_cancel`。
+- `NEED_INPUT` 时从已有上下文答复，需业务决策时询问用户，再原会话续聊。`WAITING_INPUT` 表示 DSH 桌面端有待审批权限弹窗或提问确认，立刻提醒用户到桌面端处理，处理后继续等待结果。`STALLED` 时检查 `PENDING_INPUTS`、`BLOCK_REASON`、子代理和后台任务，说明阻塞及接管位置。仅在用户授权后调用 `dsh_cancel`。
 
 ## 4. 验收
 
-`DONE` 后核对汇报和实际变更，必要时抽查关键 diff 或 `FULL_REPORT`，局部修正优先续聊。向用户说明结果、未验证项、告警（含 `VERSION_NOTICE`、`WARNING`）、DSH 会话 ID、标题和工作区。
+`DONE` 后核对汇报和实际变更，必要时抽查关键 diff 或 `FULL_REPORT`，局部修正优先续聊。若只读任务出现 `READ_ONLY_VIOLATION`，必须立即核查并向用户说明越界文件。向用户说明结果、未验证项、告警（含 `VERSION_NOTICE`、`WARNING`）、DSH 会话 ID、标题和工作区。

@@ -19,29 +19,22 @@
  */
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { withAccessProtocol } from '../lib/access-protocol.js';
+import {
+  DSH_HOME_PATH,
+  formatRunReport as formatSharedRunReport,
+  isConnectionRefusedError,
+  readBridgeToken,
+  readRuntimeBridgeUrl,
+  resolveBridgeBaseUrl,
+} from './shared.mjs';
 
 const SERVER_NAME = 'dsh-executor';
-const SERVER_VERSION = '1.0.6';
+const SERVER_VERSION = '1.0.7';
 const WAIT_SCRIPT_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'wait.mjs');
-const EXPLICIT_BRIDGE_URL = (process.env.DSH_LIVE_BRIDGE_URL || '').trim().replace(/\/+$/u, '');
-const FALLBACK_BRIDGE_URL = 'http://127.0.0.1:24810';
-
-/** DSH 配置根目录：优先 DSH_HOME，否则 <用户目录>/.dsh（Windows / macOS 行为一致） */
-const DSH_HOME_PATH = (() => {
-  const env = (process.env.DSH_HOME || '').trim();
-  return env ? path.resolve(env) : path.join(os.homedir(), '.dsh');
-})();
-
-const TOKEN_FILE_PATH = process.env.DSH_LIVE_BRIDGE_TOKEN_FILE || path.join(DSH_HOME_PATH, '.live-bridge-token');
-
-/** 运行时端口发现文件路径（由插件写入当前实际监听的 loopback 端口） */
-const RUNTIME_FILE_PATH =
-  process.env.DSH_LIVE_BRIDGE_RUNTIME_FILE || path.join(DSH_HOME_PATH, '.live-bridge-runtime.json');
 
 /** 桥接端热生效配置的本地回退路径（与 dsh-live-bridge 的 CONFIG_FILE_PATH 对齐） */
 const LIVE_BRIDGE_CONFIG_PATH =
@@ -79,8 +72,21 @@ function resolveOrchestratorHost(override) {
 
 function resolveSourceConversationId(value, host) {
   const explicit = typeof value === 'string' ? value.trim() : '';
-  if (explicit || host.toLowerCase() !== 'codex') return explicit;
-  return (process.env.CODEX_THREAD_ID || '').trim();
+  if (explicit) return { id: explicit, source: 'explicit' };
+  if (host.toLowerCase() === 'codex') {
+    const envId = (process.env.CODEX_THREAD_ID || '').trim();
+    if (envId) return { id: envId, source: 'codex-env' };
+  }
+  return { id: '', source: 'none' };
+}
+
+/** Codex 未显式传 sourceConversationId 时从进程环境推断，给出显式提示避免多线程共享 MCP 串台 */
+function describeCodexEnvConvWarning(convResolved) {
+  if (convResolved?.source !== 'codex-env') return null;
+  return (
+    `来源会话 ID（${convResolved.id}）来自 MCP 进程环境变量 CODEX_THREAD_ID；` +
+    `若 Codex 多线程共享同一 MCP 进程，请显式传入当前线程的 sourceConversationId 以防串台。`
+  );
 }
 
 /** 附加在任务单末尾的防返工纪律提示（引导执行器遇关键歧义时停手回问，而非静默瞎猜） */
@@ -92,55 +98,6 @@ const ANTI_GUESS_PROTOCOL = [
   '2. 如遇到规格中未明确的关键业务规则、接口契约冲突或需要架构级变更的情况，**禁止静默假设或强行修改**，请立刻停止编辑并在回复首行输出 `STATUS: NEED_INPUT`，随后用编号清晰列出需要编排模型或用户确认的问题；',
   '3. 正常完成后，用简洁中文汇报：① 改动的文件清单与核心变更点、② 执行过的检查/验证结果、③ 遗留风险或待确认事项。',
 ].join('\n');
-
-/** 动态读取本机鉴权令牌（每次请求现读，避免 DSH 重启生成新令牌后需重启 Antigravity） */
-function readBridgeToken() {
-  try {
-    if (fs.existsSync(TOKEN_FILE_PATH)) {
-      const t = fs.readFileSync(TOKEN_FILE_PATH, 'utf8').trim();
-      if (t) return t;
-    }
-  } catch {
-    // 忽略读取异常
-  }
-  return '';
-}
-
-/** 读取本机运行时发现文件里的 loopback 地址，非法或非本机地址一律忽略 */
-function readRuntimeBridgeUrl() {
-  try {
-    if (!fs.existsSync(RUNTIME_FILE_PATH)) return '';
-    const raw = fs.readFileSync(RUNTIME_FILE_PATH, 'utf8').replace(/^\uFEFF/u, '').trim();
-    if (!raw) return '';
-    const data = JSON.parse(raw);
-    const portNum = Number(data?.port);
-    if (Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535) {
-      return `http://127.0.0.1:${portNum}`;
-    }
-    if (typeof data?.url === 'string' && data.url.trim()) {
-      const parsed = new URL(data.url.trim());
-      if ((parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') && parsed.port) {
-        const p = Number(parsed.port);
-        if (Number.isInteger(p) && p >= 1 && p <= 65535) {
-          return `http://127.0.0.1:${p}`;
-        }
-      }
-    }
-  } catch {
-    // 忽略读取或解析异常
-  }
-  return '';
-}
-
-/** 解析当前请求使用的桥接基地址：显式环境变量 > 运行时发现文件 > 默认 24810 */
-function resolveBridgeBaseUrl() {
-  return EXPLICIT_BRIDGE_URL || readRuntimeBridgeUrl() || FALLBACK_BRIDGE_URL;
-}
-
-function isConnectionRefusedError(err) {
-  const msg = err instanceof Error ? err.message : String(err);
-  return /ECONNREFUSED|fetch failed|Unable to connect|ECONNRESET/i.test(msg);
-}
 
 async function fetchBridgeOnce(baseUrl, method, endpoint, body, timeoutMs) {
   const token = readBridgeToken();
@@ -289,23 +246,32 @@ function planSyncHttpTimeout(plan) {
   return { ...plan, desired, httpTimeout, hostCeiling, baseline, exceeds: desired > baseline };
 }
 
-/** 宿主外层 timeoutMs 可能先超时时的提醒文案；未超限返回 null */
-function describeHostCeilingWarning(plan) {
+/** 宿主外层超时可能先触发时的提醒文案（按编排端区分配置路径）；未超限返回 null */
+function describeHostCeilingWarning(plan, sourceHost = '') {
   if (!plan || !plan.exceeds) return null;
   const needSec = Math.round(plan.desired / 1000);
   const ceilSec = Math.round(plan.baseline / 1000);
   const ceilSource = plan.hostCeiling === null ? '默认参考基线' : 'DSH_EXECUTOR_HOST_TIMEOUT_MS';
+  const hostKey = String(sourceHost || '').trim().toLowerCase();
+  const configHint =
+    hostKey === 'codex'
+      ? '~/.codex/config.toml 中 [mcp_servers.dsh-executor] 的 tool_timeout_sec 并同步环境变量 DSH_EXECUTOR_HOST_TIMEOUT_MS'
+      : hostKey === 'antigravity'
+        ? '~/.gemini/config/mcp_config.json 中 dsh-executor 的 timeoutMs 并设置 DSH_EXECUTOR_HOST_TIMEOUT_MS 保持一致'
+        : '当前 MCP 宿主配置中 dsh-executor 的调用超时上限并同步设置 DSH_EXECUTOR_HOST_TIMEOUT_MS';
   return (
-    `本次同步等待需要约 ${needSec}s，超过宿主 MCP 外层 timeoutMs ${ceilSec}s（来源：${ceilSource}）。` +
-    `若宿主先超时，MCP 会判定工具调用失败（DSH 会话其实仍在运行）：请同步调大 ` +
-    `~/.gemini/config/mcp_config.json 中 dsh-executor 的 timeoutMs 并设置 DSH_EXECUTOR_HOST_TIMEOUT_MS 保持一致，` +
+    `本次同步等待需要约 ${needSec}s，超过宿主 MCP 外层超时上限 ${ceilSec}s（来源：${ceilSource}）。` +
+    `若宿主先超时，MCP 会判定工具调用失败（DSH 会话其实仍在运行）：请同步调大 ${configHint}，` +
     `或长任务改用 wait:false + wait.mjs 后台等待。`
   );
 }
 
-/** 把超时提醒拼到报告结尾（无提醒时原样返回） */
-function appendTimeoutWarning(text, warning) {
-  return warning ? `${text}\n\nTIMEOUT_WARNING: ${warning}` : text;
+/** 把额外告警拼到报告结尾（无提醒时原样返回） */
+function appendExtraNotices(text, { timeoutWarning = null, sourceConvWarning = null } = {}) {
+  const suffix = [];
+  if (sourceConvWarning) suffix.push(`SOURCE_CONV_WARNING: ${sourceConvWarning}`);
+  if (timeoutWarning) suffix.push(`TIMEOUT_WARNING: ${timeoutWarning}`);
+  return suffix.length > 0 ? `${text}\n\n${suffix.join('\n')}` : text;
 }
 
 const reasoningEffortSchema = {
@@ -487,129 +453,9 @@ const TOOLS = [
   },
 ];
 
-/** 把 DSH 桥返回的执行结果或进度快照格式化成高信息密度、低 Token 占用的中文报告 */
+/** 封装共享格式化函数，透传当前 MCP 端的 wait.mjs 路径 */
 function formatRunReport(res) {
-  const wsLabel = res.workspace ? `${res.workspace.title} (${res.workspace.path})` : `未匹配已建工作区（cwd=${res.cwd || '未知'}）`;
-  const modelLabel = res.model
-    ? `${res.model.provider}/${res.model.model}${res.model.reasoningEffort ? ` (${res.model.reasoningEffort})` : ''}`
-    : 'DSH 默认模型';
-  const presetLabel = res.agentPreset || '未指定';
-  const toolsText =
-    res.toolCounts && Object.keys(res.toolCounts).length > 0
-      ? Object.entries(res.toolCounts)
-          .map(([k, v]) => `${k}×${v}`)
-          .join(', ')
-      : '无';
-
-  const lines = [
-    `STATUS: ${res.status}`,
-    `SESSION_ID: ${res.sessionId}${res.reusedSession ? '（已原地续写原 DSH 会话，保留完整前序上下文）' : ''}`,
-    ...(res.title ? [`TITLE: ${res.title}`] : []),
-    `DSH_WORKSPACE: ${wsLabel}`,
-    `AGENT_PRESET: ${presetLabel} | ACCESS_MODE: ${res.accessMode || 'write'} | MODEL: ${modelLabel}`,
-    `ELAPSED: ${((res.elapsedMs || 0) / 1000).toFixed(2)}s | TOOL_CALLS: ${res.toolCallTotal || 0} (${toolsText})`,
-  ];
-
-  if (res.status === 'STALLED') {
-    lines.push(`IDLE: ${res.idleSec ?? '?'}s（卡死阈值 ${res.stallTimeoutSec ?? 180}s，未强杀 DSH 会话）`);
-  }
-  if (Array.isArray(res.activeSubagents) && res.activeSubagents.length > 0) {
-    const subText = res.activeSubagents
-      .slice(0, 6)
-      .map((s) => `${s.name || s.sessionId}${s.label ? `(${s.label})` : ''}`)
-      .join(', ');
-    lines.push(`ACTIVE_SUBAGENTS: ${res.activeSubagents.length} (${subText})`);
-  }
-  if (Array.isArray(res.activeJobs) && res.activeJobs.length > 0) {
-    const jobText = res.activeJobs
-      .slice(0, 4)
-      .map((j) => `${j.kind}${j.label ? `(${j.label.slice(0, 48)})` : ''}`)
-      .join(', ');
-    lines.push(`ACTIVE_JOBS: ${res.activeJobs.length} (${jobText})`);
-  }
-  if (Array.isArray(res.pendingInputs) && res.pendingInputs.length > 0) {
-    const inputText = res.pendingInputs
-      .map((p) => {
-        const k = p.kind === 'approval' ? '权限审批弹窗' : p.kind === 'question' ? '用户提问确认' : p.event || '交互确认';
-        const target = p.isSubagent ? `子代理 ${p.name || p.label || p.sessionId}` : '主会话';
-        return `${target}: ${k}`;
-      })
-      .join('; ');
-    lines.push(`PENDING_INPUTS: ${inputText}`);
-  }
-  if (res.blockReason) {
-    lines.push(`BLOCK_REASON: ${res.blockReason}`);
-  }
-  if (res.reportPath) {
-    lines.push(
-      `FULL_REPORT: ${res.reportPath}（原文 ${res.rawSummaryChars ?? '?'} 字符已自动落盘，下方为首尾关键预览，可按需 read_file 查阅）`,
-    );
-  }
-  if (res.versionNotice) {
-    lines.push(`VERSION_NOTICE: ${res.versionNotice}`);
-  }
-  // 兜底降级单独成行，避免只藏在 WARNING 里被忽略
-  const fallbackLine = describeFallbackResult(res);
-  if (fallbackLine) {
-    lines.push(fallbackLine);
-  }
-  if (res.warning) {
-    lines.push(`WARNING: ${res.warning}`);
-  }
-  if (res.error) {
-    lines.push(`ERROR: ${res.error}`);
-  }
-
-  if (res.status === 'RUNNING') {
-    lines.push(`WAIT_SCRIPT: ${WAIT_SCRIPT_PATH}`);
-    if (res.latestTextPreview) {
-      lines.push('', '--- 当前阶段输出预览 ---', res.latestTextPreview);
-    }
-    lines.push(
-      '',
-      '【下一步提示】任务已在 DSH 桌面端对应工作区实时启动并后台运行。你可以并行处理其他事，稍后调用 WAIT_SCRIPT（wait.mjs）或 dsh_status(sessionId, waitMs=15000) 查询进度与收取结果；如需中止请调用 dsh_cancel(sessionId)。',
-    );
-    return lines.join('\n');
-  }
-
-  if (res.status === 'STALLED') {
-    if (res.latestTextPreview) {
-      lines.push('', '--- 卡顿前的最新输出预览 ---', res.latestTextPreview);
-    }
-    const hasPendingInput = Array.isArray(res.pendingInputs) && res.pendingInputs.length > 0;
-    const stallHint = hasPendingInput
-      ? `【下一步提示】检测到桌面端存在待确认弹窗（${res.blockReason || '权限审批或用户提问'}），已超过空闲阈值未推进，桥接插件未强杀会话。请前往 DSH 桌面端对应工作区处理该弹窗；解除阻塞后可继续等待（wait.mjs / dsh_status），若需中止并释放同目录写锁请调用 dsh_cancel(sessionId)。`
-      : '【下一步提示】该 DSH 会话（含全部子代理与后台任务）已超过空闲阈值无新事件推进（可能命令卡住或模型响应异常），桥接插件未强杀会话。请前往 DSH 桌面端对应工作区查看；若解除阻塞后可继续等待（wait.mjs / dsh_status），若需中止并释放同目录写锁请调用 dsh_cancel(sessionId)。';
-    lines.push('', stallHint);
-    return lines.join('\n');
-  }
-
-  if (res.status === 'TIMEOUT') {
-    if (res.latestTextPreview) {
-      lines.push('', '--- 截至超时时的输出预览 ---', res.latestTextPreview);
-    }
-    lines.push(
-      '',
-      '【下一步提示】本次同步等待已超时，但该会话仍在 DSH 桌面端继续运行。可稍后调用 dsh_status(sessionId, waitMs=15000) 收取最终结果，或直接前往 DSH 桌面端对应工作区查看实时进度。',
-    );
-    return lines.join('\n');
-  }
-
-  lines.push(
-    '',
-    '--- 执行器汇报 ---',
-    res.summary || '（未能提取到助手正文摘要，请查看上方 WARNING/VERSION_NOTICE 或前往 DSH 桌面端对应会话核查）',
-  );
-  if (res.diffStat) {
-    lines.push('', '--- 工作区变更摘要 ---', res.diffStat);
-  }
-  if (res.status === 'NEED_INPUT') {
-    lines.push(
-      '',
-      '【下一步提示】执行器遇到待确认问题并已暂停，请直接回答或向用户确认后调用 dsh_resume(sessionId, message) 原地续聊。',
-    );
-  }
-  return lines.join('\n');
+  return formatSharedRunReport(res, { waitScriptPath: WAIT_SCRIPT_PATH, mode: 'mcp' });
 }
 
 /** 从 /health 读取应急兜底配置并格式化成一行状态；未配置时明确引导，字段缺省安全降级，绝不抛错 */
@@ -632,26 +478,6 @@ function describeFallbackConfig(health) {
     : `${provider}/${model}${effort} | 未启用`;
 }
 
-/** 把结果里的兜底标记整理成独立的 FALLBACK 行：优先用结构化 fallback 的分类，其次从 warning 中抽取 */
-function describeFallbackResult(res) {
-  const fb = res?.fallback && typeof res.fallback === 'object' ? res.fallback : null;
-  if (fb?.triggered) {
-    const from = fb.from?.provider && fb.from?.model ? `${fb.from.provider}/${fb.from.model}` : fb.from?.model || '未知';
-    const to = fb.to?.provider && fb.to?.model ? `${fb.to.provider}/${fb.to.model}` : fb.to?.model || '兜底模型';
-    const suffix = res.status === 'ERROR' ? '（兜底重试后仍失败，详见下方 ERROR）' : '（已降级重试并拿到结果）';
-    const category = typeof fb.category === 'string' && fb.category.trim() ? fb.category.trim() : '';
-    const label = typeof fb.label === 'string' && fb.label.trim() ? fb.label.trim() : '';
-    // 结构化分类缺失（老版本结果）时退回通用措辞，保持行格式不变
-    const cause = category ? `因 ${category}${label ? `(${label})` : ''} ` : '';
-    return `FALLBACK: ${cause}降级 ${from} -> ${to}${suffix}`;
-  }
-  if (typeof res?.warning === 'string') {
-    const m = res.warning.match(/FALLBACK:\s*[^|]*/u);
-    if (m) return m[0].trim();
-  }
-  return null;
-}
-
 /** 路由并执行单个 MCP 工具调用 */
 async function handleToolCall(toolName, args = {}) {
   if (toolName === 'dsh_status') {
@@ -667,7 +493,8 @@ async function handleToolCall(toolName, args = {}) {
 
     // 省略 sessionId 时，返回整个 DSH 桌面端实时桥的健康状态、版本、默认配置、写锁、已配 MCP、关联历史会话、模型与工作区列表
     const sourceHost = resolveOrchestratorHost();
-    const convId = resolveSourceConversationId(args.sourceConversationId, sourceHost);
+    const convResolved = resolveSourceConversationId(args.sourceConversationId, sourceHost);
+    const convId = convResolved.id;
     const healthEndpoint = convId ? `/health?${new URLSearchParams({ sourceConversationId: convId }).toString()}` : '/health';
     const health = await callBridge('GET', healthEndpoint, undefined, 5000);
     let modelsText = '';
@@ -718,6 +545,10 @@ async function handleToolCall(toolName, args = {}) {
       : `开启${Number(cfg.reuseMaxIdleMinutes) > 0 ? `（空闲 ≤ ${cfg.reuseMaxIdleMinutes} 分钟才复用）` : '（不限空闲时长）'}`;
     const timeoutSec = Number.isFinite(cfg.defaultTimeoutSec) ? cfg.defaultTimeoutSec : 600;
     const stallSec = Number.isFinite(cfg.defaultStallTimeoutSec) ? cfg.defaultStallTimeoutSec : health.defaultStallTimeoutSec ?? 180;
+    const pendingInputSec = Number.isFinite(cfg.pendingInputNotifySec)
+      ? cfg.pendingInputNotifySec
+      : health.pendingInputNotifySec ?? 10;
+    const pendingInputLabel = pendingInputSec > 0 ? `${pendingInputSec}s` : '关闭（沿用卡死阈值）';
     // 客户端一侧的同步超时规划：与 dsh_run / dsh_resume 同一套解析，便于用户自查是否被宿主天花板卡住
     const hostCeiling = resolveHostTimeoutMs();
     const hostCeilingMs = hostCeiling ?? DEFAULT_HOST_TIMEOUT_MS;
@@ -735,6 +566,12 @@ async function handleToolCall(toolName, args = {}) {
     const activeUrl =
       Number.isInteger(health?.port) && health.port > 0 ? `http://127.0.0.1:${health.port}` : resolveBridgeBaseUrl();
     const minimum = health.minVersion ? `最低要求 ${health.minVersion}，` : '';
+    const convSourceLabel =
+      convResolved.source === 'explicit'
+        ? `${convId}（显式传参）`
+        : convResolved.source === 'codex-env'
+          ? `${convId}（MCP 进程环境变量 CODEX_THREAD_ID）`
+          : '未提供';
     const outLines = [
       `DSH 桌面端实时桥状态: 在线 (bridge v${health.version || '?'}, mcp v${SERVER_VERSION}, PID=${health.pid}, ${activeUrl})`,
       `WAIT_SCRIPT: ${WAIT_SCRIPT_PATH}`,
@@ -742,12 +579,16 @@ async function handleToolCall(toolName, args = {}) {
       `外包默认模型: ${outsourceModel}（仅新建会话生效；续聊沿用会话当前模型） | 默认推理强度: ${reasoningLabel}`,
       `应急兜底模型: ${describeFallbackConfig(health)}`,
       `默认外包 Preset: ${cfg.defaultAgentPreset || health.defaultAgentPreset || 'standard'} | 默认访问模式: ${cfg.defaultAccessMode || 'write'} | 运行中任务数: ${health.activeTasks ?? 0}`,
-      `会话自动复用: ${reuseLabel} | 来源标识: ${sourceHost} | 自动创建工作区: ${cfg.autoCreateWorkspace === true ? '开启' : '关闭'}`,
-      `设置页同步等待上限: ${timeoutSec}s | 卡死熔断阈值: ${stallSec}s | 超长落盘阈值: ${cfg.inlineSummaryLimit ?? health.inlineSummaryLimit ?? 8000} 字符`,
+      `会话自动复用: ${reuseLabel} | 来源标识: ${sourceHost} | 来源会话: ${convSourceLabel} | 自动创建工作区: ${cfg.autoCreateWorkspace === true ? '开启' : '关闭'}`,
+      `设置页同步等待上限: ${timeoutSec}s | 待审批快速唤醒: ${pendingInputLabel} | 卡死熔断阈值: ${stallSec}s | 超长落盘阈值: ${cfg.inlineSummaryLimit ?? health.inlineSummaryLimit ?? 8000} 字符`,
       `客户端/宿主超时: 宿主天花板 ${hostCeilingLabel} | ${clientTimeoutLabel}`,
       `桌面端默认执行模型: ${def}`,
     ];
-    const hostCeilingWarning = describeHostCeilingWarning(syncPlan);
+    const sourceConvWarning = describeCodexEnvConvWarning(convResolved);
+    if (sourceConvWarning) {
+      outLines.push(`SOURCE_CONV_WARNING: ${sourceConvWarning}`);
+    }
+    const hostCeilingWarning = describeHostCeilingWarning(syncPlan, sourceHost);
     if (hostCeilingWarning) {
       outLines.push(`TIMEOUT_WARNING: ${hostCeilingWarning}`);
     }
@@ -772,7 +613,8 @@ async function handleToolCall(toolName, args = {}) {
     const wait = args.wait !== false;
     const accessMode = args.accessMode === 'read-only' ? 'read-only' : args.accessMode === 'write' ? 'write' : undefined;
     const sourceHost = resolveOrchestratorHost(args.sourceHost);
-    const sourceConversationId = resolveSourceConversationId(args.sourceConversationId, sourceHost);
+    const convResolved = resolveSourceConversationId(args.sourceConversationId, sourceHost);
+    const sourceConversationId = convResolved.id;
     // 兼容旧版 Bridge。新版 Bridge 还会按默认或继承的模式补齐约束。
     let finalTask = withAccessProtocol(args.task, accessMode);
     if (enforce) {
@@ -805,11 +647,18 @@ async function handleToolCall(toolName, args = {}) {
       },
       httpTimeout,
     );
-    return { text: appendTimeoutWarning(formatRunReport(res), describeHostCeilingWarning(syncPlan)), isError: res.status === 'ERROR' };
+    return {
+      text: appendExtraNotices(formatRunReport(res), {
+        timeoutWarning: describeHostCeilingWarning(syncPlan, sourceHost),
+        sourceConvWarning: describeCodexEnvConvWarning(convResolved),
+      }),
+      isError: res.status === 'ERROR',
+    };
   }
 
   if (toolName === 'dsh_resume') {
     const wait = args.wait !== false;
+    const sourceHost = resolveOrchestratorHost();
     const accessMode = args.accessMode === 'read-only' ? 'read-only' : args.accessMode === 'write' ? 'write' : undefined;
     const finalMessage = withAccessProtocol(args.message, accessMode);
     // 同步等待上限动态联动：与 dsh_run 同一套解析（显式 > /health > 本地配置 > 600s）
@@ -834,7 +683,12 @@ async function handleToolCall(toolName, args = {}) {
       },
       httpTimeout,
     );
-    return { text: appendTimeoutWarning(formatRunReport(res), describeHostCeilingWarning(syncPlan)), isError: res.status === 'ERROR' };
+    return {
+      text: appendExtraNotices(formatRunReport(res), {
+        timeoutWarning: describeHostCeilingWarning(syncPlan, sourceHost),
+      }),
+      isError: res.status === 'ERROR',
+    };
   }
 
   if (toolName === 'dsh_cancel') {

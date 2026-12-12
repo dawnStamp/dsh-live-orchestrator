@@ -1,0 +1,245 @@
+/**
+ * dsh-executor 共享桥接发现与报告格式化模块（零外部依赖，纯 Node.js ESM）
+ *
+ * 供 mcp-server/server.mjs 与 mcp-server/wait.mjs 复用，避免两处重复维护
+ * 端口发现、令牌读取、兜底标注与状态汇报格式。
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+export const EXPLICIT_BRIDGE_URL = (process.env.DSH_LIVE_BRIDGE_URL || '').trim().replace(/\/+$/u, '');
+export const FALLBACK_BRIDGE_URL = 'http://127.0.0.1:24810';
+
+/** DSH 配置根目录：优先 DSH_HOME，否则 <用户目录>/.dsh（Windows / macOS 行为一致） */
+export const DSH_HOME_PATH = (() => {
+  const env = (process.env.DSH_HOME || '').trim();
+  return env ? path.resolve(env) : path.join(os.homedir(), '.dsh');
+})();
+
+export const TOKEN_FILE_PATH = process.env.DSH_LIVE_BRIDGE_TOKEN_FILE || path.join(DSH_HOME_PATH, '.live-bridge-token');
+
+/** 运行时端口发现文件路径（由插件写入当前实际监听的 loopback 端口） */
+export const RUNTIME_FILE_PATH =
+  process.env.DSH_LIVE_BRIDGE_RUNTIME_FILE || path.join(DSH_HOME_PATH, '.live-bridge-runtime.json');
+
+/** 动态读取本机鉴权令牌（每次请求现读，避免 DSH 重启生成新令牌后需重启编排端） */
+export function readBridgeToken() {
+  try {
+    if (fs.existsSync(TOKEN_FILE_PATH)) {
+      const t = fs.readFileSync(TOKEN_FILE_PATH, 'utf8').trim();
+      if (t) return t;
+    }
+  } catch {
+    // 忽略读取异常
+  }
+  return '';
+}
+
+/** 读取本机运行时发现文件里的 loopback 地址，非法或非本机地址一律忽略 */
+export function readRuntimeBridgeUrl() {
+  try {
+    if (!fs.existsSync(RUNTIME_FILE_PATH)) return '';
+    const raw = fs.readFileSync(RUNTIME_FILE_PATH, 'utf8').replace(/^\uFEFF/u, '').trim();
+    if (!raw) return '';
+    const data = JSON.parse(raw);
+    const portNum = Number(data?.port);
+    if (Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535) {
+      return `http://127.0.0.1:${portNum}`;
+    }
+    if (typeof data?.url === 'string' && data.url.trim()) {
+      const parsed = new URL(data.url.trim());
+      if ((parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') && parsed.port) {
+        const p = Number(parsed.port);
+        if (Number.isInteger(p) && p >= 1 && p <= 65535) {
+          return `http://127.0.0.1:${p}`;
+        }
+      }
+    }
+  } catch {
+    // 忽略读取或解析异常
+  }
+  return '';
+}
+
+/** 解析当前请求使用的桥接基地址：显式环境变量 > 运行时发现文件 > 默认 24810 */
+export function resolveBridgeBaseUrl() {
+  return EXPLICIT_BRIDGE_URL || readRuntimeBridgeUrl() || FALLBACK_BRIDGE_URL;
+}
+
+export function isConnectionRefusedError(err) {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /ECONNREFUSED|fetch failed|Unable to connect|ECONNRESET/i.test(msg);
+}
+
+/** 把结果里的兜底标记整理成独立的 FALLBACK 行：优先用结构化 fallback 的分类，其次从 warning 中抽取 */
+export function describeFallbackResult(res) {
+  const fb = res?.fallback && typeof res.fallback === 'object' ? res.fallback : null;
+  if (fb?.triggered) {
+    const from = fb.from?.provider && fb.from?.model ? `${fb.from.provider}/${fb.from.model}` : fb.from?.model || '未知';
+    const to = fb.to?.provider && fb.to?.model ? `${fb.to.provider}/${fb.to.model}` : fb.to?.model || '兜底模型';
+    const suffix = res.status === 'ERROR' ? '（兜底重试后仍失败，详见下方 ERROR）' : '（已降级重试并拿到结果）';
+    const category = typeof fb.category === 'string' && fb.category.trim() ? fb.category.trim() : '';
+    const label = typeof fb.label === 'string' && fb.label.trim() ? fb.label.trim() : '';
+    const cause = category ? `因 ${category}${label ? `(${label})` : ''} ` : '';
+    return `FALLBACK: ${cause}降级 ${from} -> ${to}${suffix}`;
+  }
+  if (typeof res?.warning === 'string') {
+    const m = res.warning.match(/FALLBACK:\s*[^|]*/u);
+    if (m) return m[0].trim();
+  }
+  return null;
+}
+
+/** 把 DSH 桥返回的执行结果或进度快照格式化成高信息密度、低 Token 占用的中文报告 */
+export function formatRunReport(res, { waitScriptPath = '', fallbackSessionId = '', mode = 'mcp' } = {}) {
+  const wsLabel = res.workspace
+    ? `${res.workspace.title} (${res.workspace.path})`
+    : `未匹配已建工作区（cwd=${res.cwd || '未知'}）`;
+  const modelLabel = res.model
+    ? `${res.model.provider}/${res.model.model}${res.model.reasoningEffort ? ` (${res.model.reasoningEffort})` : ''}`
+    : 'DSH 默认模型';
+  const presetLabel = res.agentPreset || '未指定';
+  const toolsText =
+    res.toolCounts && Object.keys(res.toolCounts).length > 0
+      ? Object.entries(res.toolCounts)
+          .map(([k, v]) => `${k}×${v}`)
+          .join(', ')
+      : '无';
+
+  const lines = [
+    `STATUS: ${res.status}`,
+    `SESSION_ID: ${res.sessionId || fallbackSessionId}${res.reusedSession ? '（已原地续写原 DSH 会话，保留完整前序上下文）' : ''}`,
+    ...(res.title ? [`TITLE: ${res.title}`] : []),
+    `DSH_WORKSPACE: ${wsLabel}`,
+    `AGENT_PRESET: ${presetLabel} | ACCESS_MODE: ${res.accessMode || 'write'} | MODEL: ${modelLabel}`,
+    `ELAPSED: ${((res.elapsedMs || 0) / 1000).toFixed(2)}s | TOOL_CALLS: ${res.toolCallTotal || 0} (${toolsText})`,
+  ];
+
+  if (res.status === 'WAITING_INPUT') {
+    lines.push(
+      `PENDING_WAIT: ${res.pendingInputSec ?? '?'}s（待审批快速唤醒阈值 ${res.pendingInputNotifySec ?? 10}s，未强杀 DSH 会话）`,
+    );
+  }
+  if (res.status === 'STALLED') {
+    lines.push(`IDLE: ${res.idleSec ?? '?'}s（卡死阈值 ${res.stallTimeoutSec ?? 180}s，未强杀 DSH 会话）`);
+  }
+  if (Array.isArray(res.activeSubagents) && res.activeSubagents.length > 0) {
+    const subText = res.activeSubagents
+      .slice(0, 6)
+      .map((s) => `${s.name || s.sessionId}${s.label ? `(${s.label})` : ''}`)
+      .join(', ');
+    lines.push(`ACTIVE_SUBAGENTS: ${res.activeSubagents.length} (${subText})`);
+  }
+  if (Array.isArray(res.activeJobs) && res.activeJobs.length > 0) {
+    const jobText = res.activeJobs
+      .slice(0, 4)
+      .map((j) => `${j.kind}${j.label ? `(${j.label.slice(0, 48)})` : ''}`)
+      .join(', ');
+    lines.push(`ACTIVE_JOBS: ${res.activeJobs.length} (${jobText})`);
+  }
+  if (Array.isArray(res.pendingInputs) && res.pendingInputs.length > 0) {
+    const inputText = res.pendingInputs
+      .map((p) => {
+        const k = p.kind === 'approval' ? '权限审批弹窗' : p.kind === 'question' ? '用户提问确认' : p.event || '交互确认';
+        const target = p.isSubagent ? `子代理 ${p.name || p.label || p.sessionId}` : '主会话';
+        return `${target}: ${k}`;
+      })
+      .join('; ');
+    lines.push(`PENDING_INPUTS: ${inputText}`);
+  }
+  if (res.blockReason) {
+    lines.push(`BLOCK_REASON: ${res.blockReason}`);
+  }
+  if (res.readOnlyViolation && Array.isArray(res.readOnlyViolation.files) && res.readOnlyViolation.files.length > 0) {
+    const files = res.readOnlyViolation.files;
+    const preview = files.slice(0, 10).join(', ') + (files.length > 10 ? ` 等 ${files.length} 个文件` : '');
+    const suffix = res.readOnlyViolation.concurrentWrite
+      ? '（同目录存在并发写任务，请核对变更归属）'
+      : '（只读模式检测到越界文件变动，请立即核查 git diff）';
+    lines.push(`READ_ONLY_VIOLATION: ${preview}${suffix}`);
+  }
+  if (res.reportPath) {
+    lines.push(
+      `FULL_REPORT: ${res.reportPath}（原文 ${res.rawSummaryChars ?? '?'} 字符已自动落盘，下方为首尾关键预览，可按需 read_file 查阅）`,
+    );
+  }
+  if (res.versionNotice) {
+    lines.push(`VERSION_NOTICE: ${res.versionNotice}`);
+  }
+  const fallbackLine = describeFallbackResult(res);
+  if (fallbackLine) {
+    lines.push(fallbackLine);
+  }
+  if (res.warning) {
+    lines.push(`WARNING: ${res.warning}`);
+  }
+  if (res.error) {
+    lines.push(`ERROR: ${res.error}`);
+  }
+
+  const resumeWaitHint = mode === 'wait' ? '重跑 wait.mjs 继续等待' : '继续等待（wait.mjs / dsh_status）';
+
+  if (res.status === 'RUNNING') {
+    if (waitScriptPath) lines.push(`WAIT_SCRIPT: ${waitScriptPath}`);
+    if (res.latestTextPreview) {
+      lines.push('', '--- 当前阶段输出预览 ---', res.latestTextPreview);
+    }
+    lines.push(
+      '',
+      '【下一步提示】任务已在 DSH 桌面端对应工作区实时启动并后台运行。你可以并行处理其他事，稍后调用 WAIT_SCRIPT（wait.mjs）或 dsh_status(sessionId, waitMs=15000) 查询进度与收取结果；如需中止请调用 dsh_cancel(sessionId)。',
+    );
+    return lines.join('\n');
+  }
+
+  if (res.status === 'WAITING_INPUT') {
+    if (res.latestTextPreview) {
+      lines.push('', '--- 等待确认前的最新输出预览 ---', res.latestTextPreview);
+    }
+    lines.push(
+      '',
+      `【下一步提示】检测到 DSH 桌面端存在待处理交互弹窗（${res.blockReason || '权限审批或用户提问'}），已按快速唤醒阈值提前通知编排端，未强杀会话。请提醒用户前往 DSH 桌面端对应工作区处理该弹窗；处理完成后可${resumeWaitHint}，若需中止并释放同目录写锁请调用 dsh_cancel(sessionId)。`,
+    );
+    return lines.join('\n');
+  }
+
+  if (res.status === 'STALLED') {
+    if (res.latestTextPreview) {
+      lines.push('', '--- 卡顿前的最新输出预览 ---', res.latestTextPreview);
+    }
+    const hasPendingInput = Array.isArray(res.pendingInputs) && res.pendingInputs.length > 0;
+    const stallHint = hasPendingInput
+      ? `【下一步提示】检测到桌面端存在待确认弹窗（${res.blockReason || '权限审批或用户提问'}），已超过空闲阈值未推进，未强杀会话。请前往 DSH 桌面端对应工作区处理该弹窗；解除阻塞后可${resumeWaitHint}，若需中止并释放同目录写锁请调用 dsh_cancel(sessionId)。`
+      : `【下一步提示】该 DSH 会话（含全部子代理与后台任务）已超过空闲阈值无新事件推进（可能命令卡住或模型响应异常），未强杀会话。请前往 DSH 桌面端对应工作区查看；若解除阻塞后可${resumeWaitHint}，若需中止并释放同目录写锁请调用 dsh_cancel(sessionId)。`;
+    lines.push('', stallHint);
+    return lines.join('\n');
+  }
+
+  if (res.status === 'TIMEOUT') {
+    if (res.latestTextPreview) {
+      lines.push('', '--- 截至超时时的输出预览 ---', res.latestTextPreview);
+    }
+    lines.push(
+      '',
+      '【下一步提示】本次同步等待已超时，但该会话仍在 DSH 桌面端继续运行。可稍后调用 dsh_status(sessionId, waitMs=15000) 收取最终结果，或直接前往 DSH 桌面端对应工作区查看实时进度。',
+    );
+    return lines.join('\n');
+  }
+
+  lines.push(
+    '',
+    '--- 执行器汇报 ---',
+    res.summary || '（未能提取到助手正文摘要，请查看上方 WARNING/VERSION_NOTICE 或前往 DSH 桌面端对应会话核查）',
+  );
+  if (res.diffStat) {
+    lines.push('', '--- 工作区变更摘要 ---', res.diffStat);
+  }
+  if (res.status === 'NEED_INPUT') {
+    lines.push(
+      '',
+      '【下一步提示】执行器遇到待确认问题并已暂停，请直接回答或向用户确认后调用 dsh_resume(sessionId, message) 原地续聊。',
+    );
+  }
+  return lines.join('\n');
+}

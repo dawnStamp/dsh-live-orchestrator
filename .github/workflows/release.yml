@@ -54,9 +54,34 @@ jobs:
           else
             TAG="v${VERSION}"
           fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
           echo "latest_tarball=$LATEST_TARBALL" >> "$GITHUB_OUTPUT"
+
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const version = process.env.VERSION;
+            const lines = fs.readFileSync("CHANGELOG.md", "utf8").split(/\r?\n/);
+            const start = lines.findIndex((l) => l.startsWith(`## [${version}]`));
+            let body = "";
+            if (start !== -1) {
+              let end = lines.findIndex((l, i) => i > start && l.startsWith("## ["));
+              if (end === -1) end = lines.length;
+              body = lines.slice(start + 1, end).join("\n").trim();
+            }
+            if (body) {
+              fs.writeFileSync("release-notes.md", body + "\n", "utf8");
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, "has_notes=true\n");
+            } else {
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, "has_notes=false\n");
+            }
+          '
 
       - name: Create or update GitHub Release
         env:
@@ -64,9 +89,17 @@ jobs:
           TAG: ${{ steps.meta.outputs.tag }}
           TARBALL: ${{ steps.meta.outputs.tarball }}
           LATEST_TARBALL: ${{ steps.meta.outputs.latest_tarball }}
+          HAS_NOTES: ${{ steps.notes.outputs.has_notes }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$TARBALL" "$LATEST_TARBALL" --clobber
+            if [ "$HAS_NOTES" = "true" ]; then
+              gh release edit "$TAG" --notes-file release-notes.md
+            fi
           else
-            gh release create "$TAG" "$TARBALL" "$LATEST_TARBALL" --title "$TAG" --generate-notes
+            if [ "$HAS_NOTES" = "true" ]; then
+              gh release create "$TAG" "$TARBALL" "$LATEST_TARBALL" --title "$TAG" --notes-file release-notes.md
+            else
+              gh release create "$TAG" "$TARBALL" "$LATEST_TARBALL" --title "$TAG" --generate-notes
+            fi
           fi
