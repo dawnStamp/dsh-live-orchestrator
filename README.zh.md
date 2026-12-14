@@ -232,17 +232,20 @@ Antigravity 可使用后台完成通知。Codex 在当前轮次等待同一脚�
 node "<WAIT_SCRIPT>" "<sessionId>"
 ```
 
+**Codex（1.0.9）** 在派单线程中改用 `node "<WAIT_SCRIPT>" "<sessionId>" --codex`。看到 `CODEX_WAIT: STARTED` 或 `ACTIVE` 即可结束本轮。独立进程在本地等待，任务结束或需要处理时将通知入队。桌面端使用内置 CLI 或 PATH 中的 CLI 时，都由桌面端消费队列并开启新一轮。非桌面场景沿用 `queue --resume`。未收到通知时可查看启动时输出的 `RECEIPT` 文件并用 `dsh_status(sessionId)` 取回结果。注册失败时沿用普通等待。
+
 ---
 
 ## 参考手册
 
-### 4 个 MCP 工具一览
+### 5 个 MCP 工具一览
 
 | 工具名 | 必填参数 | 可选参数 | 说明 |
 | --- | --- | --- | --- |
 | `dsh_status` | *无* | `sessionId`, `sourceConversationId`, `waitMs` | 不传 `sessionId` 时返回桥接状态、热生效配置、写锁、DSH 已配 MCP、关联历史会话、工作区与模型列表；传 `sessionId` 时查询任务实时进度或结果（`waitMs` 支持 `0–60000` 长轮询）。 |
 | `dsh_run` | `task`, `cwd` | `sourceConversationId`, `sourceHost`, `title`, `forceNewSession`, `accessMode`, `agentPreset`, `provider`, `model`, `reasoningEffort`, `wait`, `stallTimeoutSec`, `inlineSummaryLimit`, `autoCreateWorkspace`, `enforceProtocol`, `timeoutMs` | 派发编码或只读排查任务到 DSH，自动归入匹配工作区，并默认复用同 `sourceConversationId + cwd` 下最近的空闲会话（传 `forceNewSession: true` 强开新会话）。 |
 | `dsh_resume` | `sessionId`, `message` | `cwd`, `accessMode`, `provider`, `model`, `reasoningEffort`, `wait`, `stallTimeoutSec`, `inlineSummaryLimit`, `timeoutMs` | 沿用已有 DSH `sessionId` 原地续聊，用于多轮继续处理、回答 `NEED_INPUT` 疑问或按 Diff 微调。 |
+| `dsh_answer` | `sessionId`, `sourceConversationId`, `requestId` | `answers`, `delegateToDesktop` | 回答当前普通原生提问，或转交 DSH 桌面。 |
 | `dsh_cancel` | `sessionId` | *无* | 取消 DSH 桌面端中运行中的指定会话轮次并释放目录写锁。 |
 
 ### 后台等待脚本（`mcp-server/wait.mjs`）
@@ -251,7 +254,9 @@ node "<WAIT_SCRIPT>" "<sessionId>"
 node "<path-to-package>/mcp-server/wait.mjs" "<sessionId>" [maxMinutes]
 ```
 
-以 `GET /status?waitMs=30000` 长轮询等待任务进入 `DONE`、`NEED_INPUT`、`STALLED` 或 `ERROR`（最长等待 `maxMinutes`，默认 `30`、上限 `180`）。退出码：`0` 任务已结算或达到脚本等待上限（不会中止 DSH 会话），`1` 执行出错或无法连接桥接服务，`2` 参数缺失。
+出现 `WAITING_INPUT` 且 `CAN_ANSWER: true` 时，使用 `dsh_answer` 回答 `QUESTIONS`。Codex 后台进程会继续监听。Antigravity 可用 `node "<WAIT_SCRIPT>" "<sessionId>" --after-input "<INPUT_ID>"` 等待新问题或最终结果。权限审批、计划审阅和计时请求由 DSH 桌面处理。文本 `NEED_INPUT` 仍使用 `dsh_resume`。详见 [原生提问说明](mcp-server/README.md#原生提问)。
+
+以 `GET /status?waitMs=30000` 长轮询等待任务进入 `DONE`、`WAITING_INPUT`、`NEED_INPUT`、`STALLED` 或 `ERROR`（最长等待 `maxMinutes`，默认 `30`、上限 `180`）。退出码：`0` 任务已结算或达到脚本等待上限（不会中止 DSH 会话），`1` 执行出错或无法连接桥接服务，`2` 参数缺失。
 
 <details>
 <summary><strong>设置页配置项（<code>live-bridge-config.json</code>）与环境变量</strong></summary>

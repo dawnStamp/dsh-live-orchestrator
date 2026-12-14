@@ -110,7 +110,8 @@ export function formatRunReport(res, { waitScriptPath = '', fallbackSessionId = 
 
   const lines = [
     `STATUS: ${res.status}`,
-    `SESSION_ID: ${res.sessionId || fallbackSessionId}${res.reusedSession ? '（已原地续写原 DSH 会话，保留完整前序上下文）' : ''}`,
+    `SESSION_ID: ${res.sessionId || fallbackSessionId}`,
+    ...(res.reusedSession ? ['REUSED_SESSION: 已原地续写原 DSH 会话，保留完整前序上下文'] : []),
     ...(res.title ? [`TITLE: ${res.title}`] : []),
     `DSH_WORKSPACE: ${wsLabel}`,
     `AGENT_PRESET: ${presetLabel} | ACCESS_MODE: ${res.accessMode || 'write'} | MODEL: ${modelLabel}`,
@@ -118,8 +119,9 @@ export function formatRunReport(res, { waitScriptPath = '', fallbackSessionId = 
   ];
 
   if (res.status === 'WAITING_INPUT') {
+    if (waitScriptPath) lines.push(`WAIT_SCRIPT: ${waitScriptPath}`);
     lines.push(
-      `PENDING_WAIT: ${res.pendingInputSec ?? '?'}s（待审批快速唤醒阈值 ${res.pendingInputNotifySec ?? 10}s，未强杀 DSH 会话）`,
+      `PENDING_WAIT: ${res.pendingInputSec ?? '?'}s（待输入快速唤醒阈值 ${res.pendingInputNotifySec ?? 10}s，未强杀 DSH 会话）`,
     );
   }
   if (res.status === 'STALLED') {
@@ -148,6 +150,14 @@ export function formatRunReport(res, { waitScriptPath = '', fallbackSessionId = 
       })
       .join('; ');
     lines.push(`PENDING_INPUTS: ${inputText}`);
+    if (res.inputId) lines.push(`INPUT_ID: ${res.inputId}`);
+    if (res.questionRequest) {
+      const { requestId, questions, expiresAt } = res.questionRequest;
+      lines.push('CAN_ANSWER: true', `REQUEST_ID: ${requestId}`, `DESKTOP_FALLBACK_AT: ${expiresAt}`,
+        `QUESTIONS: ${JSON.stringify(questions)}`);
+    } else if (res.status === 'WAITING_INPUT' || res.status === 'STALLED') {
+      lines.push('CAN_ANSWER: false');
+    }
   }
   if (res.blockReason) {
     lines.push(`BLOCK_REASON: ${res.blockReason}`);
@@ -188,7 +198,7 @@ export function formatRunReport(res, { waitScriptPath = '', fallbackSessionId = 
     }
     lines.push(
       '',
-      '【下一步提示】任务已在 DSH 桌面端对应工作区实时启动并后台运行。你可以并行处理其他事，稍后调用 WAIT_SCRIPT（wait.mjs）或 dsh_status(sessionId, waitMs=15000) 查询进度与收取结果；如需中止请调用 dsh_cancel(sessionId)。',
+      '【下一步提示】任务已在 DSH 桌面端对应工作区实时启动并后台运行。Codex 可执行 node "<WAIT_SCRIPT>" "<SESSION_ID>" --codex 注册后台通知，收到 CODEX_WAIT: STARTED 或 ACTIVE 后结束本轮，通知到达后用 dsh_status 收取结果。其他宿主可用普通 wait.mjs 或 dsh_status 等待；如需中止请调用 dsh_cancel(sessionId)。',
     );
     return lines.join('\n');
   }
@@ -199,7 +209,9 @@ export function formatRunReport(res, { waitScriptPath = '', fallbackSessionId = 
     }
     lines.push(
       '',
-      `【下一步提示】检测到 DSH 桌面端存在待处理交互弹窗（${res.blockReason || '权限审批或用户提问'}），已按快速唤醒阈值提前通知编排端，未强杀会话。请提醒用户前往 DSH 桌面端对应工作区处理该弹窗；处理完成后可${resumeWaitHint}，若需中止并释放同目录写锁请调用 dsh_cancel(sessionId)。`,
+      res.questionRequest
+        ? '【下一步提示】按原任务授权判断，能确定的普通问题直接用 dsh_answer 回答，需用户决定时在编排端询问。不要调用 dsh_resume。作答后继续等待原会话。'
+        : '【下一步提示】请提醒用户在 DSH 桌面处理，不要代批。继续监听原会话，避免重复通知同一交互。',
     );
     return lines.join('\n');
   }

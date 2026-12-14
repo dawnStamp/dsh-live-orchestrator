@@ -33,7 +33,7 @@ import {
 } from './shared.mjs';
 
 const SERVER_NAME = 'dsh-executor';
-const SERVER_VERSION = '1.0.8';
+const SERVER_VERSION = '1.0.9';
 const WAIT_SCRIPT_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'wait.mjs');
 
 /** 桥接端热生效配置的本地回退路径（与 dsh-live-bridge 的 CONFIG_FILE_PATH 对齐） */
@@ -95,7 +95,7 @@ const ANTI_GUESS_PROTOCOL = [
   '---',
   '【协同执行纪律】',
   '1. 严格按上述任务范围与约束完成修改，不要顺手改动无关文件；',
-  '2. 如遇到规格中未明确的关键业务规则、接口契约冲突或需要架构级变更的情况，**禁止静默假设或强行修改**，请立刻停止编辑并在回复首行输出 `STATUS: NEED_INPUT`，随后用编号清晰列出需要编排模型或用户确认的问题；',
+  '2. 如遇到规格中未明确的关键业务规则、接口契约冲突或需要架构级变更的情况，**禁止静默假设或强行修改**，请暂停编辑，优先用原生 ask_user 提问；不支持原生提问时，在回复首行输出 `STATUS: NEED_INPUT`，随后列出需确认的问题；',
   '3. 正常完成后，用简洁中文汇报：① 改动的文件清单与核心变更点、② 执行过的检查/验证结果、③ 遗留风险或待确认事项。',
 ].join('\n');
 
@@ -279,7 +279,7 @@ const reasoningEffortSchema = {
   examples: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
   description: '可选推理强度。常见值为 off / minimal / low / medium / high / xhigh / max，实际可选值以目标模型公布的档位为准。优先使用本参数，其次使用桥接配置 defaultReasoningEffort。均未设置时，新会话沿用桌面端默认，续聊保留当前设置，切换模型路由则使用目标模型默认。',
 };
-/** 工具定义清单（保持 4 个精简工具，不额外膨胀主模型上下文 Schema） */
+/** 工具定义清单（普通原生提问使用 dsh_answer，文本续聊使用 dsh_resume） */
 const TOOLS = [
   {
     name: 'dsh_status',
@@ -379,7 +379,7 @@ const TOOLS = [
         },
         enforceProtocol: {
           type: 'boolean',
-          description: '是否在任务单末尾自动附加“遇关键歧义停手回报 STATUS: NEED_INPUT”纪律（默认 true）。',
+          description: '是否在任务单末尾自动附加“遇关键歧义暂停并提问，兼容 STATUS: NEED_INPUT”纪律（默认 true）。',
         },
         timeoutMs: {
           type: 'number',
@@ -441,6 +441,34 @@ const TOOLS = [
         },
       },
       required: ['sessionId', 'message'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'dsh_answer',
+    description: '回答 WAITING_INPUT 中 CAN_ANSWER: true 的普通原生问题，或单独传 delegateToDesktop:true 转交桌面。不用于审批或文本 NEED_INPUT。沿用当前来源会话 ID。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        sourceConversationId: { type: 'string', description: '当前编排线程的真实 ID，必须与派单来源一致。' },
+        requestId: { type: 'string', description: '本次提问的 REQUEST_ID。' },
+        answers: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              selected: { type: 'array', items: { type: 'string' }, description: '选项标签原文，非序号。' },
+              custom: { type: 'string', description: '自定义回答。' },
+            },
+            required: ['id'],
+            additionalProperties: false,
+          },
+        },
+        delegateToDesktop: { type: 'boolean' },
+      },
+      required: ['sessionId', 'sourceConversationId', 'requestId'],
       additionalProperties: false,
     },
   },
@@ -601,6 +629,7 @@ async function handleToolCall(toolName, args = {}) {
     const outLines = [
       `DSH 桌面端实时桥状态: 在线 (bridge v${health.version || '?'}, mcp v${SERVER_VERSION}, PID=${health.pid}, ${activeUrl})`,
       `WAIT_SCRIPT: ${WAIT_SCRIPT_PATH}`,
+      `原生提问监听: ${health.questionListenerRegistered ? '已注册（实际作答以 CAN_ANSWER 为准）' : '未注册或桥接端尚未更新，使用桌面交互'}`,
       `DSH 版本: ${health.dshVersion || '未探测到'}（${minimum}实机基线 ${health.testedMaxVersion || '?'}）`,
       `外包默认模型: ${outsourceModel}（仅新建会话生效；续聊沿用会话当前模型） | 默认推理强度: ${reasoningLabel}`,
       `应急兜底模型: ${describeFallbackConfig(health)}`,
@@ -669,6 +698,7 @@ async function handleToolCall(toolName, args = {}) {
         model: args.model,
         reasoningEffort: args.reasoningEffort,
         wait,
+        bridgeQuestions: true,
         stallTimeoutSec: args.stallTimeoutSec,
         inlineSummaryLimit: args.inlineSummaryLimit,
         ...(typeof args.autoCreateWorkspace === 'boolean' ? { autoCreateWorkspace: args.autoCreateWorkspace } : {}),
@@ -706,6 +736,7 @@ async function handleToolCall(toolName, args = {}) {
         model: args.model,
         reasoningEffort: args.reasoningEffort,
         wait,
+        bridgeQuestions: true,
         stallTimeoutSec: args.stallTimeoutSec,
         inlineSummaryLimit: args.inlineSummaryLimit,
         ...(explicitTimeoutMs !== undefined ? { timeoutMs: explicitTimeoutMs } : {}),
@@ -718,6 +749,15 @@ async function handleToolCall(toolName, args = {}) {
       }),
       isError: res.status === 'ERROR',
     };
+  }
+
+  if (toolName === 'dsh_answer') {
+    const { sessionId, sourceConversationId, requestId, answers, delegateToDesktop } = args;
+    const res = await callBridge('POST', '/answer', {
+      sessionId, sourceConversationId, requestId, answers, delegateToDesktop,
+    }, 10_000);
+    const action = res.delegated ? '问题已转交 DSH 桌面，请提醒用户处理' : '答案已送回原生提问';
+    return { text: `${action}。继续等待原会话 ${sessionId}，不要重复派单或调用 dsh_resume。`, isError: false };
   }
 
   if (toolName === 'dsh_cancel') {

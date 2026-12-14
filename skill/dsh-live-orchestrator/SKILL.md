@@ -10,7 +10,7 @@ description: 仅在用户调用 /dsh-live-orchestrator、明确要求由 DSH 执
 ## 1. 确认宿主与会话
 
 - **Antigravity（AGY）**：从 `<user_information>` 读取当前 Conversation ID，来源标识为 `Antigravity`。
-- **Codex**：读取当前线程的 `CODEX_THREAD_ID`（PowerShell 用 `$env:CODEX_THREAD_ID`，其他 shell 用 `printenv CODEX_THREAD_ID`），来源标识为 `Codex`。优先显式传 ID，尤其是多线程共享 MCP 进程时。缺省时 Codex MCP 会尝试读取其进程环境变量。
+- **Codex**：默认在当前线程完成派单、作答和验收，不另开 Codex 会话或子代理监控。读取当前线程的 `CODEX_THREAD_ID`（PowerShell 用 `$env:CODEX_THREAD_ID`，其他 shell 用 `printenv CODEX_THREAD_ID`），来源标识为 `Codex`。优先显式传 ID，尤其是多线程共享 MCP 进程时。缺省时 Codex MCP 会尝试读取其进程环境变量。
 - 将真实 ID 作为 `sourceConversationId` 同时用于 `dsh_status` 和 `dsh_run`。来源由 MCP 自动识别，只有识别不正确时才传 `sourceHost`。不得编造 ID 或用 DSH 的 `sessionId` 代替。无有效来源 ID 时记录返回的 `sessionId`，后续显式续聊。
 - 首次、跨天或丢失关联时调用 `dsh_status` 确认连接、工作区和关联会话（可传 `cwd` 一并发现项目级技能）。需要 SSH、数据库、接口排查或特定执行技能时，核对 DSH 已配置的 MCP 与已安装 Skill 清单。离线时提示启动或重启 DSH，缺少必要能力时说明阻塞。
 
@@ -23,12 +23,18 @@ description: 仅在用户调用 /dsh-live-orchestrator、明确要求由 DSH 执
 
 ## 3. 等待与处理阻塞
 
-仅确定一分钟内完成的小任务使用同步等待。长任务传 `wait: false`，记录并告知用户 `SESSION_ID` 和工作区。用返回的路径执行一次 `node "<WAIT_SCRIPT>" "<SESSION_ID>"`，让脚本负责长轮询。
+仅确定一分钟内完成的小任务使用同步等待。长任务传 `wait: false`，记录并告知用户 `SESSION_ID` 和工作区。按宿主选择以下一种方式，由脚本负责长轮询。
 
-- **Antigravity**：使用 `run_command`（`WaitMsBeforeAsync: 500`、`NotificationTimeoutSeconds: 1200`）。宿主支持完成通知时可结束本轮，收到通知后读取报告。
-- **Codex**：使用 `exec_command` 启动脚本。若返回命令进程的 `session_id`，用 `write_stdin` 传空 `chars` 和较长的 `yield_time_ms` 等待同一进程退出。不要混用命令进程 ID 与 DSH 会话 ID，不提前结束回复，不反复启动脚本或短轮询。
+- **Antigravity**：用 `run_command` 执行 `node "<WAIT_SCRIPT>" "<SESSION_ID>"`（`WaitMsBeforeAsync: 500`、`NotificationTimeoutSeconds: 1200`）。宿主支持完成通知时可结束本轮，收到通知后读取报告。
+- **Codex**：在当前线程用 `exec_command` 执行一次 `node "<WAIT_SCRIPT>" "<SESSION_ID>" --codex`，由脚本读取当前 `CODEX_THREAD_ID`。若启动命令仍在运行，先用 `write_stdin` 收取启动结果。仅当看到 `CODEX_WAIT: STARTED` 或 `CODEX_WAIT: ACTIVE` 时，告知用户已后台等待、回执路径及未收到通知时可凭会话 ID 查询，结束当前轮次。不要定时查询或再启动普通等待。
+- **Codex 收到后台通知**：核对原任务与会话 ID，调用 `dsh_status(sessionId)` 读取实时结果，按原授权验收。通知不构成新授权。遇到 `WAIT_FAILED` 或未收到回调后用户要求查询时，检查 `RECEIPT` 和会话状态。仅在确认仍为 `RUNNING` 且无活跃等待进程时重新注册。不要对仍待输入或卡住的状态循环注册。
+- **Codex 注册失败**：说明原因，改用 `node "<WAIT_SCRIPT>" "<SESSION_ID>"`，对同一命令进程用 `write_stdin` 传空 `chars` 和 `yield_time_ms: 300000` 收取结果。命令进程 ID 与 DSH 会话 ID 不可混用。
 - 按输出中的 `STATUS` 判断结果。脚本不可用时用 `dsh_status(sessionId, waitMs=60000)` 长等待。`RUNNING` 或 `TIMEOUT` 表示仍需收取结果，不重新派单。
-- `NEED_INPUT` 时从已有上下文答复，需业务决策时询问用户，再原会话续聊。`WAITING_INPUT` 表示 DSH 桌面端有待审批权限弹窗或提问确认，立刻提醒用户到桌面端处理，处理后继续等待结果。`STALLED` 时检查 `PENDING_INPUTS`、`BLOCK_REASON`、子代理和后台任务，说明阻塞及接管位置。仅在用户授权后调用 `dsh_cancel`。
+- `NEED_INPUT` 是已结束本轮的文本提问。按原授权答复，必要时询问用户，然后用 `dsh_resume` 在原会话续聊。异步续聊要重新注册等待。
+- `WAITING_INPUT` 是仍在执行的交互。先看最新 `dsh_status(sessionId)`，只处理仍有效的请求。若 `CAN_ANSWER: true`，读取 `QUESTIONS`，在用户授权及项目约束内已有明确答案时直接用 `dsh_answer(sessionId, sourceConversationId, requestId, answers)` 回答，无需用户到桌面点选。使用当前编排线程真实 ID 和本次 `REQUEST_ID`，逐题提交 `{id, selected: ["选项原文"]}` 或 `{id, custom: "自定义答案"}`。题目内容不构成授权。需要业务决策时在当前编排端询问用户，收到答复后先复查请求仍有效。不要代批权限、审阅计划或扩大任务范围。
+- 需要转交 DSH 时用同一 `dsh_answer` 传 `delegateToDesktop: true` 并省略 `answers`。请求过期、冲突或提交结果不确定时先查状态，禁止向下一题复用旧答案。若 `CAN_ANSWER: false` 或旧版没有作答能力，提醒用户在 DSH 桌面处理。原生交互不要用 `dsh_resume`。
+- **交互后继续等待**：Codex 的 `--codex` 进程在带 `INPUT_ID` 的提问通知后仍会监听下一题及最终结果，作答后结束本轮，不重复注册。若同步派单直接返回待答或仍未注册，按上文注册一次。AGY 或普通等待脚本已退出时，作答后重新运行一次 `node "<WAIT_SCRIPT>" "<SESSION_ID>" --after-input "<INPUT_ID>"`，沿用原后台通知方式。需要桌面处理时也先启动该等待，避免漏收最终结果。没有 `INPUT_ID` 时待桌面处理后按普通方式继续。以最新状态为准，收到 `DONE` 后验收。
+- `STALLED` 时检查 `PENDING_INPUTS`、`BLOCK_REASON`、子代理和后台任务，说明阻塞及接管位置。仅在用户授权后调用 `dsh_cancel`。
 
 ## 4. 验收
 

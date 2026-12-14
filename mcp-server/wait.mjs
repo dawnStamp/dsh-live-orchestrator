@@ -1,10 +1,10 @@
 /**
- * dsh-executor 后台等待脚本（v1.0.8，零外部依赖，纯 Node.js ESM）
+ * dsh-executor 后台等待脚本（v1.0.9，零外部依赖，纯 Node.js ESM）
  *
- * 以本地长轮询等待 DSH 报告。Antigravity 可使用后台通知，Codex 需等待进程并收取输出。
+ * 以本地长轮询等待 DSH 报告。Antigravity 可使用后台通知，Codex 可用 --codex 独立等待并通知原线程。
  *
  * 用法：
- *   node wait.mjs <sessionId> [maxMinutes]
+ *   node wait.mjs <sessionId> [maxMinutes | --codex | --after-input <inputId>]
  */
 
 import {
@@ -15,7 +15,7 @@ import {
   resolveBridgeBaseUrl,
 } from './shared.mjs';
 
-const WAIT_SCRIPT_VERSION = '1.0.8';
+const WAIT_SCRIPT_VERSION = '1.0.9';
 
 /** 单次长轮询窗口（毫秒）：30s 既低频又能在 DSH 结束或弹窗唤醒瞬间立刻返回 */
 const POLL_WAIT_MS = 30_000;
@@ -28,16 +28,17 @@ const maxMinutesArg = Number(process.argv[3] || '30');
 const maxWaitMs = (Number.isFinite(maxMinutesArg) && maxMinutesArg > 0 ? Math.min(maxMinutesArg, 180) : 30) * 60_000;
 
 if (!sessionId) {
-  console.error(`用法: node wait.mjs <sessionId> [maxMinutes] (v${WAIT_SCRIPT_VERSION})`);
+  console.error(`用法: node wait.mjs <sessionId> [maxMinutes | --codex | --after-input <inputId>] (v${WAIT_SCRIPT_VERSION})`);
   process.exit(2);
 }
 
-async function pollWithUrl(baseUrl) {
+async function pollWithUrl(baseUrl, afterInputId) {
   const token = readBridgeToken();
   const headers = { Accept: 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
 
   const qs = new URLSearchParams({ sessionId, waitMs: String(POLL_WAIT_MS) });
+  if (afterInputId) qs.set('afterInputId', afterInputId);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), POLL_WAIT_MS + 15_000);
   try {
@@ -64,46 +65,59 @@ async function pollWithUrl(baseUrl) {
   }
 }
 
-async function pollOnce() {
+async function pollOnce(afterInputId) {
   const primaryUrl = resolveBridgeBaseUrl();
   try {
-    return await pollWithUrl(primaryUrl);
+    return await pollWithUrl(primaryUrl, afterInputId);
   } catch (err) {
     if (!err?.isHttpError && isConnectionRefusedError(err)) {
       const discovered = readRuntimeBridgeUrl();
       if (discovered && discovered !== primaryUrl) {
-        return await pollWithUrl(discovered);
+        return await pollWithUrl(discovered, afterInputId);
       }
     }
     throw err;
   }
 }
 
-async function main() {
-  const deadline = Date.now() + maxWaitMs;
+async function waitForResult(deadline = Infinity, afterInputId) {
   let consecutiveErrors = 0;
 
   while (Date.now() < deadline) {
     try {
-      const res = await pollOnce();
+      const res = await pollOnce(afterInputId);
+      if (!res?.status) throw new Error('桥接服务未返回任务状态');
       consecutiveErrors = 0;
-      if (res.status !== 'RUNNING') {
-        console.log(formatRunReport(res, { fallbackSessionId: sessionId, mode: 'wait' }));
-        process.exit(res.status === 'ERROR' ? 1 : 0);
-      }
+      if (res.status === 'WAITING_INPUT' && afterInputId && res.inputId === afterInputId) continue;
+      if (res.status !== 'RUNNING') return res;
     } catch (err) {
       consecutiveErrors += 1;
       const msg = err instanceof Error ? err.message : String(err);
       if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
-        console.error(
+        throw new Error(
           `WAIT_FAILED: 连续 ${consecutiveErrors} 次无法查询 DSH 会话 ${sessionId} 状态（${msg}）。请检查 DSH 桌面端是否仍在运行。`,
         );
-        process.exit(1);
       }
       await new Promise((r) => setTimeout(r, 2000));
     }
   }
 
+  return null;
+}
+
+async function main() {
+  if (process.argv[3] === '--codex') {
+    const { startCodexWait, runCodexWait } = await import('./codex-notify.mjs');
+    if (process.send) return runCodexWait(sessionId, waitForResult);
+    return startCodexWait(sessionId);
+  }
+
+  const afterInputId = process.argv[3] === '--after-input' ? process.argv[4] : undefined;
+  const res = await waitForResult(Date.now() + maxWaitMs, afterInputId);
+  if (res) {
+    console.log(formatRunReport(res, { fallbackSessionId: sessionId, mode: 'wait' }));
+    process.exit(res.status === 'ERROR' ? 1 : 0);
+  }
   console.log(
     [
       'STATUS: TIMEOUT',

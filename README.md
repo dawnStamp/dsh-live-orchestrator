@@ -232,17 +232,20 @@ Avoid MCP call timeouts and polling token burn on multi-minute tasks:
 node "<WAIT_SCRIPT>" "<sessionId>"
 ```
 
+**Codex (1.0.9)** — In the dispatching thread, use `node "<WAIT_SCRIPT>" "<sessionId>" --codex` instead of the command above. After `CODEX_WAIT: STARTED` or `ACTIVE`, end the turn. A detached worker polls locally and queues a notice when the task settles or needs attention. Codex Desktop consumes the queue and starts the next turn whether the worker uses its bundled CLI or the CLI on PATH. Outside Codex Desktop, the worker uses `queue --resume`. Check the printed `RECEIPT` and use `dsh_status(sessionId)` if no notification arrives. If registration fails, use the ordinary waiter.
+
 ---
 
 ## Reference
 
-### 4 MCP Tools
+### 5 MCP Tools
 
 | Tool | Required Args | Optional Args | Description |
 | --- | --- | --- | --- |
 | `dsh_status` | *none* | `sessionId`, `sourceConversationId`, `waitMs` | Omit `sessionId` to inspect bridge health, hot config, active locks, configured DSH MCPs, linked sessions, workspaces, and models. Pass `sessionId` to query task progress or final report (`waitMs` supports `0–60000` long polling). |
 | `dsh_run` | `task`, `cwd` | `sourceConversationId`, `sourceHost`, `title`, `forceNewSession`, `accessMode`, `agentPreset`, `provider`, `model`, `reasoningEffort`, `wait`, `stallTimeoutSec`, `inlineSummaryLimit`, `autoCreateWorkspace`, `enforceProtocol`, `timeoutMs` | Dispatch a write or read-only task to DSH, automatically routing to the matching workspace and reusing the latest idle session for the same `sourceConversationId + cwd` unless `forceNewSession: true`. |
 | `dsh_resume` | `sessionId`, `message` | `cwd`, `accessMode`, `provider`, `model`, `reasoningEffort`, `wait`, `stallTimeoutSec`, `inlineSummaryLimit`, `timeoutMs` | Continue an existing DSH session in place for follow-ups, answering `NEED_INPUT`, or applying diff review fixes. |
+| `dsh_answer` | `sessionId`, `sourceConversationId`, `requestId` | `answers`, `delegateToDesktop` | Answer the current native question or hand it to DSH Desktop. |
 | `dsh_cancel` | `sessionId` | *none* | Cancel an active turn in DSH Desktop and release its directory write lock. |
 
 ### Background Waiter (`mcp-server/wait.mjs`)
@@ -251,7 +254,9 @@ node "<WAIT_SCRIPT>" "<sessionId>"
 node "<path-to-package>/mcp-server/wait.mjs" "<sessionId>" [maxMinutes]
 ```
 
-Polls `GET /status?waitMs=30000` until the task reaches `DONE`, `NEED_INPUT`, `STALLED`, or `ERROR` (up to `maxMinutes`, default `30`, max `180`). Exit codes: `0` settled or wait timeout reached (session remains intact in DSH), `1` execution error or unreachable bridge, `2` missing arguments.
+For `WAITING_INPUT` with `CAN_ANSWER: true`, send answers for `QUESTIONS` via `dsh_answer`. The Codex worker keeps listening. In Antigravity, run `node "<WAIT_SCRIPT>" "<sessionId>" --after-input "<INPUT_ID>"` to wait for the next question or the final result. Approvals, plan reviews and timed prompts stay on DSH Desktop. Use `dsh_resume` for text-based `NEED_INPUT` replies.
+
+Polls `GET /status?waitMs=30000` until the task reaches `DONE`, `WAITING_INPUT`, `NEED_INPUT`, `STALLED`, or `ERROR` (up to `maxMinutes`, default `30`, max `180`). Exit codes: `0` settled or wait timeout reached (session remains intact in DSH), `1` execution error or unreachable bridge, `2` missing arguments.
 
 <details>
 <summary><strong>Settings UI Options (<code>live-bridge-config.json</code>) &amp; Environment Variables</strong></summary>

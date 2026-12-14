@@ -18,7 +18,28 @@
 - `dsh_resume`：沿用已有 `sessionId` 原地续聊，用于继续跟进同一任务、回答 `NEED_INPUT` 疑问或按 Diff 意见修正。
 - **应急兜底模型**：`dsh_run` / `dsh_resume` 遇到使**当前模型无法继续执行**的错误时，桥接端按 DSH 设置页「协同编排 → 应急兜底模型」配置的渠道与模型，在**同一会话**内自动降级（绝不新建会话）重试**一次**；**未配置兜底则不会降级**（`fallbackProvider` / `fallbackModel` 默认均为 `null`，且所选模型须存在于本机 DSH 模型目录中，否则跳过重试并说明原因）。覆盖范围：限流（429）、额度不足（402）、鉴权失效（401/403）、服务过载（5xx/529）、网络与上游异常、模型不可用；用户取消、上下文超长、内容安全拒绝、工具执行失败与未分类错误均不触发。返回文本中的 `FALLBACK:` 标注会带出具体分类（如 `FALLBACK: [rate_limit] ...`），编排端看到该标注即代表本次为降级执行，不要再重复触发兜底。
 - **并行建议**：需要并行排查/处理多个方向时，请**只用一个 DSH 会话**，在会话内部拉起子代理并行，不要按接口/模块拆成多个顶层 DSH 会话。
+- `dsh_answer`：提交普通原生问题的答案，或转交桌面处理。
 - `dsh_cancel`：取消 DSH 桌面端中运行中的指定会话轮次并释放写锁。
+
+## 原生提问
+
+新版 MCP 派单时启用普通原生问题接管。实时桥只接管已关联来源 ID、开启快速唤醒且由本插件跟踪的主会话。等待达到插件设置的阈值后，`dsh_status` 返回 `WAITING_INPUT`。当 `CAN_ANSWER: true` 时，根据 `QUESTIONS` 中的题目 ID 和选项原文调用 `dsh_answer`。例如：
+
+```json
+{
+  "sessionId": "<SESSION_ID>",
+  "sourceConversationId": "<当前编排线程 ID>",
+  "requestId": "<REQUEST_ID>",
+  "answers": [
+    { "id": "q1", "selected": ["结束测试"] },
+    { "id": "q2", "custom": "补充说明" }
+  ]
+}
+```
+
+一次回答全部题目。多选可传多个标签，单选只能选一个标签或自定义文本。需要用户判断时在当前编排端询问，再复查请求 ID。转交桌面时省略 `answers` 并传 `delegateToDesktop: true`。达到通知阈值后再等五分钟未作答，问题会自动转交桌面，原请求失效。权限审批、计划审阅、计时请求、未接管的事件和关闭快速唤醒的会话由 DSH 桌面处理。文本 `NEED_INPUT` 使用 `dsh_resume`。
+
+收到带 `INPUT_ID` 的提问后，Codex 的独立等待进程继续运行。Antigravity 或普通脚本已退出时，用 `node "<WAIT_SCRIPT>" "<sessionId>" --after-input "<INPUT_ID>"` 重新等待。该参数仅跳过同一次待答，不影响下一题或最终结果。更新后需让 DSH 重新加载插件，并重新连接 MCP 以发现新工具。调用不带会话 ID 的 `dsh_status` 检查“原生提问监听”是否已注册，单次问题能否作答以 `CAN_ANSWER` 为准。
 
 ## 同步超时与宿主提醒
 
@@ -39,6 +60,14 @@ node "<WAIT_SCRIPT>" "<sessionId>" [maxMinutes]
 ```
 
 脚本每 30 秒长轮询一次 `GET /status`（等待期间不占用主模型额度）；任务完成、需要输入（`NEED_INPUT`）或触发卡死检测（`STALLED`）时打印精简汇报并退出。
+
+### Codex 原线程通知
+
+在派单线程中执行 `node "<WAIT_SCRIPT>" "<sessionId>" --codex`。脚本读取 `CODEX_THREAD_ID`，优先使用 `CODEX_APP_RUNTIME_CLI_PATH` 选择 CLI，否则从 PATH 查找 `codex`。检测到桌面 CLI 路径或 `CODEX_INTERNAL_ORIGINATOR_OVERRIDE=Codex Desktop` 时只执行 `queue`，由桌面端消费并开启新一轮。非桌面场景通过 `queue --resume` 尝试恢复线程。看到 `CODEX_WAIT: STARTED` 或 `ACTIVE` 后即可结束本轮。注册失败时使用普通等待命令，不重新派单。
+
+独立进程每次最多长轮询 30 秒，持续到任务结束、文本提问、卡顿或连续三次查询失败，不受普通模式的 30 分钟上限影响。脚本只向原线程发送会话 ID、状态和固定取回提示，不转发报告正文。带交互 ID 的待答事件每次只通知一次，后台继续等待。其他阻塞或旧版桥接没有交互 ID 时，处理完后若仍在运行需重新注册。
+
+启动输出的 `RECEIPT` 指向 `$DSH_HOME/codex-wait/` 下的 JSON 文件。`WAITING` 表示正在等待，`QUEUED` 表示 CLI 已接受消息，`QUEUE_WARNING` 表示命令成功但有警告，`QUEUE_FAILED` 表示命令未成功完成。入队不保证桌面端已恢复。若未收到消息，使用 `dsh_status(sessionId)` 核对结果，避免重复派单。
 
 ## 环境变量与 MCP 注册示例
 
