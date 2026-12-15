@@ -39,7 +39,7 @@
 | --- | --- | --- |
 | `0.2.2-rc.2` 至 `rc.5` | `connection.requestRejection` | `sessionController.modelCatalog` |
 | `0.2.3-alpha.1` 至 `alpha.3` | 宿主认证并校验所有者身份 | `sessionController.modelCatalog` |
-| `0.2.3-alpha.4`、`0.3.0-alpha.1`、`0.3.0-rc.1` | 宿主认证并校验所有者身份 | `modelController.catalog` |
+| `0.2.3-alpha.4`、`0.3.0-alpha.1`、`0.3.0-rc.1`、`0.3.0-rc.2` | 宿主认证并校验所有者身份 | `modelController.catalog` |
 
 ### 1. 安装插件到 DeepSeek Harness
 

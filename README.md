@@ -39,7 +39,7 @@ The minimum DSH version is `0.2.2-rc.2`, with no upper limit. The plugin selects
 | --- | --- | --- |
 | `0.2.2-rc.2` through `rc.5` | `connection.requestRejection` | `sessionController.modelCatalog` |
 | `0.2.3-alpha.1` through `alpha.3` | Host authentication and owner check | `sessionController.modelCatalog` |
-| `0.2.3-alpha.4`, `0.3.0-alpha.1`, `0.3.0-rc.1` | Host authentication and owner check | `modelController.catalog` |
+| `0.2.3-alpha.4`, `0.3.0-alpha.1`, `0.3.0-rc.1`, `0.3.0-rc.2` | Host authentication and owner check | `modelController.catalog` |
 
 ### 1. Install into DeepSeek Harness
 

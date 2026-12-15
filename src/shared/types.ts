@@ -67,11 +67,25 @@ export interface ModelReasoning {
   defaultEffort?: string;
 }
 
+/** DSH 模型徽标文案：纯字符串或多语言映射（新版宿主为对象，至少含 en）。 */
+export type LocalizedText = string | { readonly en: string; readonly [locale: string]: string };
+
+export type ModelBadgeTone = "neutral" | "info" | "success" | "warning";
+
+/**
+ * DSH 模型目录的展示徽标。0.3.0-rc.2 起为 `{ text, tone }` 对象，
+ * 旧版宿主仍可能直接返回字符串，类型与渲染层需同时兼容两种形态。
+ */
+export interface ModelBadge {
+  text: LocalizedText;
+  tone?: ModelBadgeTone;
+}
+
 export interface ModelEntry {
   id: string;
   name: string;
   description?: string;
-  badge?: string;
+  badge?: string | ModelBadge;
   reasoning?: ModelReasoning;
 }
 

@@ -80,6 +80,28 @@ function effortOptionsOf(entry: ModelEntry | undefined): ReasoningEffortOption[]
   return entry?.reasoning?.efforts ?? [];
 }
 
+/**
+ * 解析模型徽标文案：新版 DSH 的 badge 是 `{ text, tone }`，text 还可能是多语言映射；
+ * 旧版直接给字符串。这里统一收敛为可安全渲染的字符串。
+ */
+function badgeTextOf(badge: ModelEntry["badge"]): string | undefined {
+  if (typeof badge === "string") return badge.trim() || undefined;
+  if (!badge || typeof badge !== "object") return undefined;
+  const text = badge.text;
+  if (typeof text === "string") return text.trim() || undefined;
+  if (!text || typeof text !== "object") return undefined;
+  const locale = typeof navigator !== "undefined" ? navigator.language.toLowerCase() : "";
+  for (const key of [locale, locale.split("-")[0], "zh", "en"]) {
+    if (!key) continue;
+    const value = (text as Record<string, unknown>)[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  for (const value of Object.values(text)) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
 function findModel(groupId: string | null, modelId: string | null, catalog: ModelCatalog | null): ModelEntry | undefined {
   if (!groupId || !modelId || !catalog) return undefined;
   return catalog.groups.find((group) => group.id === groupId)?.models.find((entry) => entry.id === modelId);
@@ -687,7 +709,7 @@ export function ModelPicker(props: ModelPickerProps) {
               "model",
               group.id + "::" + entry.id,
               entry.name || entry.id,
-              entry.badge || undefined,
+              badgeTextOf(entry.badge),
               provider === group.id && model === entry.id,
               () => commitModel(group.id, entry.id),
               "",

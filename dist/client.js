@@ -382,6 +382,23 @@ var FALLBACK_EFFORT_PREFERENCE = ["high", "medium", "low", "minimal", "off", "xh
 function effortOptionsOf(entry) {
   return entry?.reasoning?.efforts ?? [];
 }
+function badgeTextOf(badge) {
+  if (typeof badge === "string") return badge.trim() || void 0;
+  if (!badge || typeof badge !== "object") return void 0;
+  const text = badge.text;
+  if (typeof text === "string") return text.trim() || void 0;
+  if (!text || typeof text !== "object") return void 0;
+  const locale = typeof navigator !== "undefined" ? navigator.language.toLowerCase() : "";
+  for (const key of [locale, locale.split("-")[0], "zh", "en"]) {
+    if (!key) continue;
+    const value = text[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  for (const value of Object.values(text)) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return void 0;
+}
 function findModel(groupId, modelId, catalog) {
   if (!groupId || !modelId || !catalog) return void 0;
   return catalog.groups.find((group) => group.id === groupId)?.models.find((entry) => entry.id === modelId);
@@ -862,7 +879,7 @@ function ModelPicker(props) {
               "model",
               group.id + "::" + entry.id,
               entry.name || entry.id,
-              entry.badge || void 0,
+              badgeTextOf(entry.badge),
               provider === group.id && model === entry.id,
               () => commitModel(group.id, entry.id),
               "",
