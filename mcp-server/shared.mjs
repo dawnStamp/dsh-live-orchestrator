@@ -125,7 +125,9 @@ export function formatRunReport(res, { waitScriptPath = '', fallbackSessionId = 
     );
   }
   if (res.status === 'STALLED') {
-    lines.push(`IDLE: ${res.idleSec ?? '?'}s（卡死阈值 ${res.stallTimeoutSec ?? 180}s，未强杀 DSH 会话）`);
+    lines.push(
+      `IDLE: ${res.idleSec ?? '?'}s（卡死阈值 ${res.stallTimeoutSec ?? 180}s，期间无流式输出与事件进展，未强杀 DSH 会话）`,
+    );
   }
   if (Array.isArray(res.activeSubagents) && res.activeSubagents.length > 0) {
     const subText = res.activeSubagents
@@ -193,6 +195,9 @@ export function formatRunReport(res, { waitScriptPath = '', fallbackSessionId = 
 
   if (res.status === 'RUNNING') {
     if (waitScriptPath) lines.push(`WAIT_SCRIPT: ${waitScriptPath}`);
+    if (res.streamingActive) {
+      lines.push(`STREAM: 流式输出活跃中（最近 ${res.lastStreamAgoSec ?? '?'}s 前刷新）`);
+    }
     if (res.latestTextPreview) {
       lines.push('', '--- 当前阶段输出预览 ---', res.latestTextPreview);
     }
@@ -223,7 +228,7 @@ export function formatRunReport(res, { waitScriptPath = '', fallbackSessionId = 
     const hasPendingInput = Array.isArray(res.pendingInputs) && res.pendingInputs.length > 0;
     const stallHint = hasPendingInput
       ? `【下一步提示】检测到桌面端存在待确认弹窗（${res.blockReason || '权限审批或用户提问'}），已超过空闲阈值未推进，未强杀会话。请前往 DSH 桌面端对应工作区处理该弹窗；解除阻塞后可${resumeWaitHint}，若需中止并释放同目录写锁请调用 dsh_cancel(sessionId)。`
-      : `【下一步提示】该 DSH 会话（含全部子代理与后台任务）已超过空闲阈值无新事件推进（可能命令卡住或模型响应异常），未强杀会话。请前往 DSH 桌面端对应工作区查看；若解除阻塞后可${resumeWaitHint}，若需中止并释放同目录写锁请调用 dsh_cancel(sessionId)。`;
+      : `【下一步提示】该 DSH 会话（含全部子代理与后台任务）已超过空闲阈值且无流式输出或新事件推进（可能命令卡住或模型响应异常），未强杀会话。请前往 DSH 桌面端对应工作区查看；若解除阻塞后可${resumeWaitHint}，若需中止并释放同目录写锁请调用 dsh_cancel(sessionId)。`;
     lines.push('', stallHint);
     return lines.join('\n');
   }

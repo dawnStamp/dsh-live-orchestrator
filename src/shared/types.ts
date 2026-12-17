@@ -34,6 +34,8 @@ export interface BridgeConfig {
   defaultStallTimeoutSec: number;
   /** 桌面端挂起权限审批/提问弹窗后提前唤醒编排端的秒数（0 表示关闭） */
   pendingInputNotifySec: number;
+  /** LLM 流式增量心跳节流秒数（null=跟随卡死阈值对半，0=关闭，1~1800=手动自定义） */
+  streamHeartbeatSec: number | null;
   inlineSummaryLimit: number;
   defaultAccessMode: AccessMode;
   /** 超长报告目录；空串表示使用默认 ~/.dsh/live-bridge-reports */

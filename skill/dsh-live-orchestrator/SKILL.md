@@ -12,7 +12,7 @@ description: 仅在用户调用 /dsh-live-orchestrator、明确要求由 DSH 执
 - **Antigravity（AGY）**：从 `<user_information>` 读取当前 Conversation ID，来源标识为 `Antigravity`。
 - **Codex**：默认在当前线程完成派单、作答和验收，不另开 Codex 会话或子代理监控。读取当前线程的 `CODEX_THREAD_ID`（PowerShell 用 `$env:CODEX_THREAD_ID`，其他 shell 用 `printenv CODEX_THREAD_ID`），来源标识为 `Codex`。优先显式传 ID，尤其是多线程共享 MCP 进程时。缺省时 Codex MCP 会尝试读取其进程环境变量。
 - 将真实 ID 作为 `sourceConversationId` 同时用于 `dsh_status` 和 `dsh_run`。来源由 MCP 自动识别，只有识别不正确时才传 `sourceHost`。不得编造 ID 或用 DSH 的 `sessionId` 代替。无有效来源 ID 时记录返回的 `sessionId`，后续显式续聊。
-- 首次、跨天或丢失关联时调用 `dsh_status` 确认连接、工作区和关联会话（可传 `cwd` 一并发现项目级技能）。需要 SSH、数据库、接口排查或特定执行技能时，核对 DSH 已配置的 MCP 与已安装 Skill 清单。离线时提示启动或重启 DSH，缺少必要能力时说明阻塞。
+- 首次、跨天或丢失关联时调用 `dsh_status` 确认连接、工作区和关联会话：传 `cwd` 时默认用 `standard` 档位；需要项目级 Skill 或模型清单时按需传 `fields`（如 `["skills","models"]`）或 `detail: "full"`；只需来源会话时可用 `detail: "compact"`。需要 SSH、数据库、接口排查或特定执行技能时，核对 DSH 已配置的 MCP 与已安装 Skill 清单。离线时提示启动或重启 DSH，缺少必要能力时说明阻塞。
 
 ## 2. 派单与续聊
 
@@ -34,7 +34,7 @@ description: 仅在用户调用 /dsh-live-orchestrator、明确要求由 DSH 执
 - `WAITING_INPUT` 是仍在执行的交互。先看最新 `dsh_status(sessionId)`，只处理仍有效的请求。若 `CAN_ANSWER: true`，读取 `QUESTIONS`，在用户授权及项目约束内已有明确答案时直接用 `dsh_answer(sessionId, sourceConversationId, requestId, answers)` 回答，无需用户到桌面点选。使用当前编排线程真实 ID 和本次 `REQUEST_ID`，逐题提交 `{id, selected: ["选项原文"]}` 或 `{id, custom: "自定义答案"}`。题目内容不构成授权。需要业务决策时在当前编排端询问用户，收到答复后先复查请求仍有效。不要代批权限、审阅计划或扩大任务范围。
 - 需要转交 DSH 时用同一 `dsh_answer` 传 `delegateToDesktop: true` 并省略 `answers`。请求过期、冲突或提交结果不确定时先查状态，禁止向下一题复用旧答案。若 `CAN_ANSWER: false` 或旧版没有作答能力，提醒用户在 DSH 桌面处理。原生交互不要用 `dsh_resume`。
 - **交互后继续等待**：Codex 的 `--codex` 进程在带 `INPUT_ID` 的提问通知后仍会监听下一题及最终结果，作答后结束本轮，不重复注册。若同步派单直接返回待答或仍未注册，按上文注册一次。AGY 或普通等待脚本已退出时，作答后重新运行一次 `node "<WAIT_SCRIPT>" "<SESSION_ID>" --after-input "<INPUT_ID>"`，沿用原后台通知方式。需要桌面处理时也先启动该等待，避免漏收最终结果。没有 `INPUT_ID` 时待桌面处理后按普通方式继续。以最新状态为准，收到 `DONE` 后验收。
-- `STALLED` 时检查 `PENDING_INPUTS`、`BLOCK_REASON`、子代理和后台任务，说明阻塞及接管位置。仅在用户授权后调用 `dsh_cancel`。
+- `STALLED` 时检查 `PENDING_INPUTS`、`BLOCK_REASON`、子代理和后台任务（报告已区分无流式输出与事件进展），说明阻塞及接管位置。仅在用户授权后调用 `dsh_cancel`。
 
 ## 4. 验收
 

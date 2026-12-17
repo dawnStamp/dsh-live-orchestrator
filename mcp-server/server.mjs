@@ -33,14 +33,14 @@ import {
 } from './shared.mjs';
 
 const SERVER_NAME = 'dsh-executor';
-const SERVER_VERSION = '1.0.10';
+const SERVER_VERSION = '1.0.11';
 const WAIT_SCRIPT_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'wait.mjs');
 
 /** 桥接端热生效配置的本地回退路径（与 dsh-live-bridge 的 CONFIG_FILE_PATH 对齐） */
 const LIVE_BRIDGE_CONFIG_PATH =
   process.env.DSH_LIVE_BRIDGE_CONFIG_FILE || path.join(DSH_HOME_PATH, 'live-bridge-config.json');
 
-/** 同步等待上限的出厂回退值（秒）：/health 与本地配置都读不到时使用 */
+/** 同步等待上限的出厂回退值（秒）：/capabilities、/health 与本地配置都读不到时使用 */
 const FALLBACK_SYNC_TIMEOUT_SEC = 600;
 
 /** 宿主 timeoutMs 天花板未通过环境变量声明时，仅用于触发提示的参考基线（不截断请求） */
@@ -49,7 +49,7 @@ const DEFAULT_HOST_TIMEOUT_MS = 620_000;
 /** 客户端 HTTP 超时硬上限：与设置页 defaultTimeoutSec 上限 3600s 对齐后再留 30s 余量 */
 const MAX_HTTP_TIMEOUT_MS = 3_630_000;
 
-/** /health 轻读超时（毫秒）：读不到立即回退本地配置，不拖慢任务派发 */
+/** 能力查询轻读超时（毫秒）：读不到立即回退本地配置，不拖慢任务派发 */
 const HEALTH_PROBE_TIMEOUT_MS = 3_000;
 
 let clientHost = '';
@@ -126,6 +126,7 @@ async function fetchBridgeOnce(baseUrl, method, endpoint, body, timeoutMs) {
       const notice = data?.versionNotice ? `\n[版本提示] ${data.versionNotice}` : '';
       const httpErr = new Error(`${errMsg}${notice}`);
       httpErr.isHttpError = true;
+      httpErr.status = resp.status;
       throw httpErr;
     }
     return data;
@@ -197,7 +198,7 @@ function readLocalDefaultTimeoutSec() {
 
 /**
  * 解析同步调用的等待上限。
- * 优先级：调用方显式 timeoutMs > 桥接端 /health 热生效配置 > 本地配置文件 > 出厂 600s。
+ * 优先级：调用方显式 timeoutMs > 桥接端 /capabilities 热生效配置 > 本地配置文件 > 出厂 600s。
  * @param {number|undefined} explicitTimeoutMs 调用方显式传入的毫秒数
  * @returns {Promise<{effectiveTimeoutMs: number, effectiveTimeoutSec: number, source: string}>}
  */
@@ -211,10 +212,18 @@ async function resolveSyncTimeout(explicitTimeoutMs) {
   }
   let health = null;
   try {
-    // /health 免 token 且体量很小；轻探活跳过技能扫描，失败不阻断派发，直接走下一优先级
-    health = await callBridge('GET', '/health?includeSkills=0', undefined, HEALTH_PROBE_TIMEOUT_MS);
-  } catch {
-    health = null;
+    // compact + config 只读同步超时摘要；旧版 Bridge 无 /capabilities 时回退 /health
+    health = await callBridge('GET', '/capabilities?detail=compact&fields=config', undefined, HEALTH_PROBE_TIMEOUT_MS);
+  } catch (err) {
+    if (err?.isHttpError && err.status === 404) {
+      try {
+        health = await callBridge('GET', '/health?includeSkills=0', undefined, HEALTH_PROBE_TIMEOUT_MS);
+      } catch {
+        health = null;
+      }
+    } else {
+      health = null;
+    }
   }
   const healthSec = Number(health?.config?.defaultTimeoutSec);
   if (Number.isFinite(healthSec) && healthSec > 0) {
@@ -277,36 +286,48 @@ function appendExtraNotices(text, { timeoutWarning = null, sourceConvWarning = n
 const reasoningEffortSchema = {
   type: 'string',
   examples: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-  description: '可选推理强度。常见值为 off / minimal / low / medium / high / xhigh / max，实际可选值以目标模型公布的档位为准。优先使用本参数，其次使用桥接配置 defaultReasoningEffort。均未设置时，新会话沿用桌面端默认，续聊保留当前设置，切换模型路由则使用目标模型默认。',
+  description: '可选推理强度（off/minimal/low/medium/high/xhigh/max）；实际以模型档位为准，缺省取设置页或会话当前值。',
 };
 /** 工具定义清单（普通原生提问使用 dsh_answer，文本续聊使用 dsh_resume） */
 const TOOLS = [
   {
     name: 'dsh_status',
-    description:
-      '两种用法：① 不传 sessionId 时，检查本机 DSH 桌面端实时桥健康状态，返回 DSH 版本、DSH 设置页当前生效的外包配置（默认模型/推理强度/会话复用与有效期/同步超时/默认访问模式）、当前编排端来源、已配置 MCP 服务清单（如 netcatty/dbx/apipost）、已安装 Skill 清单（名称与一句话简介，传 cwd 时含项目级技能）、可用模型列表、已注册工作区及（传 sourceConversationId 时）当前来源会话已关联的历史 DSH 会话；② 传入 sessionId 时，查询该异步/长任务的实时进度或最终完成报告（支持可选 waitMs 长轮询）。',
+    description: '查询桥状态/能力；或传 sessionId 查询任务进度与最终结果（支持 waitMs 长轮询）。',
     inputSchema: {
       type: 'object',
       properties: {
         sessionId: {
           type: 'string',
-          description: '可选：要查询进度或结果的 DSH 会话 ID；省略则返回整个实时桥的健康状态、已配置 MCP、已安装 Skill 与模型/工作区列表。',
+          description: '要查询进度或结果的 DSH 会话 ID；省略则查询桥状态/能力。',
         },
         sourceConversationId: {
           type: 'string',
-          description: '省略 sessionId 时按来源会话 ID 查找关联会话。Codex 缺省取 MCP 进程的 CODEX_THREAD_ID。',
+          description: '按来源会话查找关联会话；Codex 缺省取 CODEX_THREAD_ID。',
         },
         cwd: {
           type: 'string',
-          description: '可选（省略 sessionId 时生效）：项目工作区绝对路径，传入后同时探测该项目目录下挂载的项目级 Skill。',
+          description: '项目绝对路径，用于项目级 Skill 与 cwd 过滤。',
         },
         includeSkills: {
           type: 'boolean',
-          description: '可选（省略 sessionId 时生效）：是否在返回中透传 DSH 已安装 Skill 清单（默认 true；传 false 可省略以精简输出）。',
+          description: '是否查询已安装 Skill；未传按 detail/fields 决定。',
+        },
+        detail: {
+          type: 'string',
+          enum: ['compact', 'standard', 'full'],
+          description: '省略 sessionId 时的返回档位：compact 仅状态与关联会话，standard（默认）含配置/工作区/锁/MCP，full 另含 Skill/模型/报告。',
+        },
+        fields: {
+          type: 'array',
+          items: {
+            type: 'string',
+            enum: ['config', 'workspaces', 'sessions', 'mcp', 'skills', 'models', 'locks', 'reports'],
+          },
+          description: '按需返回的字段段；非空时覆盖 detail 默认集合。',
         },
         waitMs: {
           type: 'number',
-          description: '可选（仅传 sessionId 时生效）：若任务仍在运行，最多等待多少毫秒再返回（0~60000，默认 0 立即返回当前进度）。',
+          description: '仅 sessionId：最长等待毫秒数（0–60000）。',
         },
       },
       additionalProperties: false,
@@ -314,76 +335,75 @@ const TOOLS = [
   },
   {
     name: 'dsh_run',
-    description:
-      '向 DSH 桌面端派发开发、修改或重型只读排查任务（支持 DSH 已配置的 netcatty/dbx/apipost 等 MCP），自动归入与 cwd 匹配的 DSH 工作区，显式指定 agentPreset（默认 standard），并以 `<任务标题> <来源标识>:<sourceConversationId>` 命名标题（标题在前，便于侧边栏直接看到任务名；来源随编排端自动识别，可传 sourceHost 覆盖）。默认情况下，同一来源会话在同目录再次调用会自动原地续写上一次空闲 DSH 会话以保留完整上下文（如需强开新会话请传 forceNewSession:true）；复用与否及有效期受 DSH 设置页配置约束。新建会话会套用 DSH 设置页的默认模型/推理强度，续聊沿用该会话当前模型。支持同目录并发硬写锁（write 独占 / read-only 并发）、180s 非破坏性卡死检测（联合追踪子代理树与活跃 Job 进展，并透出待审批/提问阻塞原因）与超长输出自动落盘（>8000 字符）。额度/限流/鉴权/过载/网络等当前模型无法继续的错误出现时，桥接端会在同一会话自动切到设置页配置的兜底模型重试一次（未配置则不降级），返回带 `FALLBACK:` 行；并行请只用一个 DSH 会话并在其内部拉子代理。',
+    description: '派发开发/修改/只读排查任务；归入 cwd 工作区，支持复用、写锁、卡死检测、落盘与兜底。',
     inputSchema: {
       type: 'object',
       properties: {
         task: {
           type: 'string',
-          description: '结构化任务单（建议写清：背景目标、涉及文件路径或 MCP 排查线索、约束边界、验收检查方式）。',
+          description: '任务单：目标、范围、约束与验收方式。',
         },
         cwd: {
           type: 'string',
-          description: '目标项目工作区的绝对路径（例如 /path/to/your-project 或 D:\\projects\\my-app），用于精准归入 DSH 对应工作区并作为写锁与同会话复用作用域。',
+          description: '目标工作区绝对路径（写锁与复用作用域）。',
         },
         sourceConversationId: {
           type: 'string',
-          description: '用于同目录自动续写。优先传当前会话 ID，Codex 缺省取 MCP 进程的 CODEX_THREAD_ID。无法获取时标记 unknown 并关闭复用。',
+          description: '用于同目录自动续写；Codex 缺省取 CODEX_THREAD_ID。',
         },
         sourceHost: {
           type: 'string',
-          description: '可选：单次覆盖标题来源。通常省略，由接入配置或 MCP 客户端名称自动识别。',
+          description: '单次覆盖来源标识；通常省略。',
         },
         title: {
           type: 'string',
-          description: '可选简短中文任务标题；最终标题为 `<任务标题> <来源标识>:<sourceConversationId>`（标题在前）。',
+          description: '可选中文任务标题。',
         },
         forceNewSession: {
           type: 'boolean',
-          description: '可选：是否强制在 DSH 新建一条全新会话（默认 false，同一来源会话在同目录会优先原地续写原空闲会话以保留上下文）。',
+          description: '强制新建会话（默认 false）。',
         },
         accessMode: {
           type: 'string',
           enum: ['write', 'read-only'],
-          description: '可选：访问模式（默认取 DSH 设置页的默认访问模式，出厂为 write，同目录强制独占写锁防互踩；仅做代码检索/日志排查/数据库查询不改文件时传 read-only 可同目录并发）。',
+          description: 'write 或 read-only（默认取设置页）。',
         },
         agentPreset: {
           type: 'string',
-          description: '可选：显式指定本次外包会话使用的 DSH agentPreset（默认取 DSH 设置页配置，出厂为 standard，也可指定 ptc 或自定义外包 preset）。',
+          description: 'DSH Agent 预设（默认取设置页）。',
         },
         provider: {
           type: 'string',
-          description: '可选：仅本次请求覆写的模型渠道（如 deepseek、openai、anthropic 等 DSH 已配置的渠道 ID）；不填时新建会话采用 DSH 设置页默认，续聊沿用该会话当前模型。',
+          description: '仅本次覆写模型渠道。',
         },
         model: {
           type: 'string',
-          description: '可选：仅本次请求覆写的模型 ID（以目标渠道下实际可用模型为准，如 deepseek-chat）；不填时新建会话采用 DSH 设置页默认，续聊沿用该会话当前模型。',
+          description: '仅本次覆写模型 ID。',
         },
         reasoningEffort: reasoningEffortSchema,
         wait: {
           type: 'boolean',
-          description: '是否同步阻塞等待本轮完成（默认 true）；预计超过 1 分钟的任务请设 false 立即返回 sessionId，再用 wait.mjs 后台静默等待避免 3 分钟超时丢失 sessionId。',
+          description: '同步等待完成（默认 true）；长任务设 false 以便后台等待。',
         },
         stallTimeoutSec: {
           type: 'number',
-          description: '可选：非破坏性卡死判定秒数（默认沿用 DSH 设置页配置，出厂 180；整棵子代理树与活跃 Job 连续该时长均无新进展且仍运行则返回 STATUS: STALLED，传 0 关闭）。',
+          description: '卡死判定秒数（默认取设置页，0 关闭）。',
         },
         inlineSummaryLimit: {
           type: 'number',
-          description: '可选：直接内联返回的正文字符上限（默认沿用 DSH 设置页配置，出厂 8000；超出自动落盘至 ~/.dsh/live-bridge-reports/ 并回传首尾预览与路径）。',
+          description: '内联正文字符上限（默认取设置页，超出落盘）。',
         },
         autoCreateWorkspace: {
           type: 'boolean',
-          description: '若 cwd 在 DSH 中尚未建工作区，是否自动创建对应工作区（不传则取 DSH 设置页配置，出厂 false）。',
+          description: 'cwd 未建工作区时是否自动创建。',
         },
         enforceProtocol: {
           type: 'boolean',
-          description: '是否在任务单末尾自动附加“遇关键歧义暂停并提问，兼容 STATUS: NEED_INPUT”纪律（默认 true）。',
+          description: '是否附加遇关键歧义暂停提问纪律。',
         },
         timeoutMs: {
           type: 'number',
-          description: '仅 wait:true 时生效的单轮等待超时毫秒数（不传则取 DSH 设置页的同步等待上限，出厂 600000，即 10 分钟）；超时不会中止 DSH 会话。',
+          description: '仅 wait:true 的单轮等待超时毫秒数。',
         },
       },
       required: ['task', 'cwd'],
@@ -392,52 +412,51 @@ const TOOLS = [
   },
   {
     name: 'dsh_resume',
-    description:
-      '沿用已有 sessionId 在 DSH 桌面端原地续聊：适用于同一任务的后续轮次继续处理（跟进排查、补充修改、提交代码）、回答执行器回报的 NEED_INPUT 疑问或按 git diff 审阅意见定点微调，完整保留前序上下文记忆。支持 wait:false 非阻塞派发、同目录写锁校验与卡死检测。额度/限流/鉴权/过载/网络等当前模型无法继续的错误出现时，桥接端会在同一会话自动切到设置页配置的兜底模型重试一次（未配置则不降级），返回带 `FALLBACK:` 行；并行请只用一个 DSH 会话并在其内部拉子代理。',
+    description: '沿用已有 sessionId 原地续聊，用于继续任务、回答 NEED_INPUT 或按 diff 修改；支持模型兜底与卡死检测。',
     inputSchema: {
       type: 'object',
       properties: {
         sessionId: {
           type: 'string',
-          description: '上一轮 dsh_run 返回的 DSH 会话 ID。',
+          description: 'DSH 会话 ID。',
         },
         message: {
           type: 'string',
-          description: '补充说明、问题回答或定点修改指令。',
+          description: '补充说明、问题回答或修改指令。',
         },
         cwd: {
           type: 'string',
-          description: '可选项目绝对路径（用于写锁校验与采集最新 git diff --stat）。',
+          description: '可选项目路径（写锁校验与 diff 统计）。',
         },
         accessMode: {
           type: 'string',
           enum: ['write', 'read-only'],
-          description: '省略时继承仍在跟踪的上一轮模式，否则使用设置页默认值。只读追问建议显式传 read-only。',
+          description: 'write 或 read-only（缺省继承上轮或设置页）。',
         },
         provider: {
           type: 'string',
-          description: '可选：临时切换本轮模型渠道。',
+          description: '临时覆写模型渠道。',
         },
         model: {
           type: 'string',
-          description: '可选：临时切换本轮模型 ID。',
+          description: '临时覆写模型 ID。',
         },
         reasoningEffort: reasoningEffortSchema,
         wait: {
           type: 'boolean',
-          description: '是否同步等待本轮完成（默认 true）；长任务设 false 立即返回，再用 wait.mjs 或 dsh_status 收结果。',
+          description: '同步等待完成（默认 true）。',
         },
         stallTimeoutSec: {
           type: 'number',
-          description: '可选：非破坏性卡死判定秒数（默认沿用会话设置或 DSH 设置页配置；传 0 关闭）。',
+          description: '卡死判定秒数（默认沿用会话或设置页，0 关闭）。',
         },
         inlineSummaryLimit: {
           type: 'number',
-          description: '可选：超长输出自动落盘阈值（默认沿用会话设置或 DSH 设置页配置）。',
+          description: '超长输出自动落盘阈值。',
         },
         timeoutMs: {
           type: 'number',
-          description: '仅 wait:true 时生效的单轮等待超时毫秒数（不传则取 DSH 设置页的同步等待上限，出厂 600000）。',
+          description: '仅 wait:true 的单轮等待超时毫秒数。',
         },
       },
       required: ['sessionId', 'message'],
@@ -446,12 +465,12 @@ const TOOLS = [
   },
   {
     name: 'dsh_answer',
-    description: '回答 WAITING_INPUT 中 CAN_ANSWER: true 的普通原生问题，或单独传 delegateToDesktop:true 转交桌面。不用于审批或文本 NEED_INPUT。沿用当前来源会话 ID。',
+    description: '回答 WAITING_INPUT 中 CAN_ANSWER: true 的普通原生问题，或传 delegateToDesktop:true 转交桌面。',
     inputSchema: {
       type: 'object',
       properties: {
         sessionId: { type: 'string' },
-        sourceConversationId: { type: 'string', description: '当前编排线程的真实 ID，必须与派单来源一致。' },
+        sourceConversationId: { type: 'string', description: '当前编排线程真实 ID，需与派单来源一致。' },
         requestId: { type: 'string', description: '本次提问的 REQUEST_ID。' },
         answers: {
           type: 'array',
@@ -459,14 +478,14 @@ const TOOLS = [
             type: 'object',
             properties: {
               id: { type: 'string' },
-              selected: { type: 'array', items: { type: 'string' }, description: '选项标签原文，非序号。' },
+              selected: { type: 'array', items: { type: 'string' }, description: '选项标签原文。' },
               custom: { type: 'string', description: '自定义回答。' },
             },
             required: ['id'],
             additionalProperties: false,
           },
         },
-        delegateToDesktop: { type: 'boolean' },
+        delegateToDesktop: { type: 'boolean', description: 'true 时转交桌面处理并省略 answers。' },
       },
       required: ['sessionId', 'sourceConversationId', 'requestId'],
       additionalProperties: false,
@@ -474,7 +493,7 @@ const TOOLS = [
   },
   {
     name: 'dsh_cancel',
-    description: '取消 DSH 桌面端中正在运行的指定会话轮次（配合 wait:false 异步模式使用效果最佳）。',
+    description: '取消运行中的 DSH 会话轮次并释放同目录写锁。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -494,7 +513,7 @@ function formatRunReport(res) {
   return formatSharedRunReport(res, { waitScriptPath: WAIT_SCRIPT_PATH, mode: 'mcp' });
 }
 
-/** 从 /health 读取应急兜底配置并格式化成一行状态；未配置时明确引导，字段缺省安全降级，绝不抛错 */
+/** 从 /capabilities 或 /health 读取应急兜底配置并格式化成一行状态；未配置时明确引导，字段缺省安全降级，绝不抛错 */
 function describeFallbackConfig(health) {
   const cfg = health?.config && typeof health.config === 'object' ? health.config : {};
   const src = health?.fallback && typeof health.fallback === 'object' ? health.fallback : cfg;
@@ -527,29 +546,83 @@ async function handleToolCall(toolName, args = {}) {
       return { text: formatRunReport(res), isError: res.status === 'ERROR' };
     }
 
-    // 省略 sessionId 时，返回整个 DSH 桌面端实时桥的健康状态、版本、默认配置、写锁、已配 MCP、已安装 Skill、关联历史会话、模型与工作区列表
+    // 省略 sessionId 时，按 detail/fields 按需查询桥状态与能力（旧版 Bridge 自动回退 /health）
     const sourceHost = resolveOrchestratorHost();
     const convResolved = resolveSourceConversationId(args.sourceConversationId, sourceHost);
     const convId = convResolved.id;
     const queryCwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : '';
-    const includeSkills = args.includeSkills !== false;
-    const healthParams = new URLSearchParams();
-    if (convId) healthParams.set('sourceConversationId', convId);
-    if (queryCwd) healthParams.set('cwd', queryCwd);
-    if (!includeSkills) healthParams.set('includeSkills', '0');
-    const healthQuery = healthParams.toString();
-    const healthEndpoint = healthQuery ? `/health?${healthQuery}` : '/health';
-    const health = await callBridge('GET', healthEndpoint, undefined, 5000);
-    let modelsText = '';
+    const rawDetail = typeof args.detail === 'string' ? args.detail.trim().toLowerCase() : '';
+    const requestedDetail = ['compact', 'standard', 'full'].includes(rawDetail) ? rawDetail : '';
+    const effectiveDetail = requestedDetail || 'standard';
+    const allowedFields = ['config', 'workspaces', 'sessions', 'mcp', 'skills', 'models', 'locks', 'reports'];
+    const requestedFields = Array.isArray(args.fields)
+      ? [
+          ...new Set(
+            args.fields
+              .filter((field) => typeof field === 'string' && allowedFields.includes(field.trim().toLowerCase()))
+              .map((field) => field.trim().toLowerCase()),
+          ),
+        ]
+      : [];
+    const hasExplicitFields = requestedFields.length > 0;
+    const requestedIncludeSkills = typeof args.includeSkills === 'boolean' ? args.includeSkills : undefined;
+    const wantSkills =
+      requestedIncludeSkills !== undefined
+        ? requestedIncludeSkills
+        : hasExplicitFields
+          ? requestedFields.includes('skills')
+          : effectiveDetail === 'full';
+    const wantModels = hasExplicitFields ? requestedFields.includes('models') : effectiveDetail === 'full';
+
+    const capabilityParams = new URLSearchParams();
+    if (convId) capabilityParams.set('sourceConversationId', convId);
+    if (queryCwd) capabilityParams.set('cwd', queryCwd);
+    if (requestedDetail) capabilityParams.set('detail', requestedDetail);
+    if (hasExplicitFields) capabilityParams.set('fields', requestedFields.join(','));
+    if (requestedIncludeSkills !== undefined) capabilityParams.set('includeSkills', requestedIncludeSkills ? '1' : '0');
+    const capabilityQuery = capabilityParams.toString();
+    const capabilityEndpoint = `/capabilities${capabilityQuery ? `?${capabilityQuery}` : ''}`;
+
+    let health;
+    let legacyBridge = false;
     try {
-      const m = await callBridge('GET', '/models', undefined, 10000);
-      const groups = m?.catalog?.groups || [];
+      health = await callBridge('GET', capabilityEndpoint, undefined, 5000);
+      legacyBridge = !Array.isArray(health?.fields);
+    } catch (err) {
+      if (err?.isHttpError && err.status === 404) {
+        legacyBridge = true;
+        const legacyParams = new URLSearchParams();
+        if (convId) legacyParams.set('sourceConversationId', convId);
+        if (queryCwd) legacyParams.set('cwd', queryCwd);
+        legacyParams.set('includeSkills', wantSkills ? '1' : '0');
+        const legacyQuery = legacyParams.toString();
+        health = await callBridge('GET', `/health${legacyQuery ? `?${legacyQuery}` : ''}`, undefined, 5000);
+      } else {
+        throw err;
+      }
+    }
+
+    let legacyModels = null;
+    let modelsError = null;
+    if (legacyBridge && wantModels) {
+      try {
+        const m = await callBridge('GET', '/models', undefined, 10000);
+        legacyModels = m?.catalog ?? null;
+      } catch (err) {
+        modelsError = err instanceof Error ? err.message : String(err);
+      }
+    }
+    const modelsCatalog = health.models ?? legacyModels;
+    let modelsText = '';
+    if (modelsCatalog) {
+      const groups = modelsCatalog.groups || [];
       modelsText = groups
         .map((g) => `- ${g.id} (${g.name}): ${(g.models || []).map((x) => x.id).join(', ')}`)
         .join('\n');
-    } catch (err) {
-      modelsText = `（获取模型目录失败: ${err.message}）`;
+    } else if (health.modelsError || modelsError) {
+      modelsText = `（获取模型目录失败: ${health.modelsError || modelsError}）`;
     }
+
     const wsText = (health.workspaces || []).map((w) => `- ${w.title}: ${w.path} [${w.id}]`).join('\n');
     const locksText = (health.cwdLocks || [])
       .map(
@@ -560,7 +633,7 @@ async function handleToolCall(toolName, args = {}) {
     const mcpText = (health.mcpServers || [])
       .map((m) => `- ${m.name} (${m.transport || 'unknown'}${m.source === 'config+runtime' ? ', 已激活' : ''})`)
       .join('\n');
-    const rawSkills = includeSkills && Array.isArray(health.skills) ? health.skills : [];
+    const rawSkills = Array.isArray(health.skills) ? health.skills : [];
     const customSkillLines = rawSkills
       .filter((s) => s && s.name && s.source !== 'bundled')
       .map((s) => `- ${s.name}${s.source ? ` [${s.source}]` : ''}: ${s.description || '（无简介）'}`);
@@ -583,7 +656,7 @@ async function handleToolCall(toolName, args = {}) {
     const defaultReasoningEffort = typeof health.defaultReasoningEffort === 'string'
       ? health.defaultReasoningEffort.trim()
       : '';
-    // /health 携带 DSH 设置页热生效配置；无 config 字段时回退到顶层字段，保持兼容
+    // /capabilities 携带热生效配置摘要；无 config 字段时回退到顶层字段，保持兼容
     const cfg = health.config && typeof health.config === 'object' ? health.config : {};
     const fmtModel = (provider, model) => (provider && model ? `${provider}/${model}` : null);
     const outsourceModel =
@@ -598,11 +671,31 @@ async function handleToolCall(toolName, args = {}) {
       ? '关闭（每次新建会话）'
       : `开启${Number(cfg.reuseMaxIdleMinutes) > 0 ? `（空闲 ≤ ${cfg.reuseMaxIdleMinutes} 分钟才复用）` : '（不限空闲时长）'}`;
     const timeoutSec = Number.isFinite(cfg.defaultTimeoutSec) ? cfg.defaultTimeoutSec : 600;
-    const stallSec = Number.isFinite(cfg.defaultStallTimeoutSec) ? cfg.defaultStallTimeoutSec : health.defaultStallTimeoutSec ?? 180;
+    const stallSec = Number.isFinite(cfg.defaultStallTimeoutSec)
+      ? cfg.defaultStallTimeoutSec
+      : health.defaultStallTimeoutSec ?? 180;
     const pendingInputSec = Number.isFinite(cfg.pendingInputNotifySec)
       ? cfg.pendingInputNotifySec
       : health.pendingInputNotifySec ?? 10;
     const pendingInputLabel = pendingInputSec > 0 ? `${pendingInputSec}s` : '关闭（沿用卡死阈值）';
+    const streamHeartbeatSec = Number.isFinite(health.streamHeartbeatSec) ? health.streamHeartbeatSec : null;
+    const streamHeartbeatLabel =
+      streamHeartbeatSec === null
+        ? '未知（旧版 Bridge）'
+        : streamHeartbeatSec <= 0
+          ? '关闭'
+          : Array.isArray(health.fields)
+            ? `${streamHeartbeatSec}s${health.streamHeartbeatAuto === true ? '（跟随卡死阈值对半）' : '（自定义）'}`
+            : `${streamHeartbeatSec}s`;
+    const streamListenerLabel =
+      health.streamListenerAvailable === true
+        ? '可用'
+        : health.streamListenerAvailable === false
+          ? '不可用（回退事件判定）'
+          : '未知（旧版 Bridge）';
+    const capabilityLabel = Array.isArray(health.fields)
+      ? `能力查询: detail=${health.detail || 'standard'} | fields=${health.fields.length > 0 ? health.fields.join(',') : '（无）'}`
+      : '能力查询: 旧版 /health 兼容';
     // 客户端一侧的同步超时规划：与 dsh_run / dsh_resume 同一套解析，便于用户自查是否被宿主天花板卡住
     const hostCeiling = resolveHostTimeoutMs();
     const hostCeilingMs = hostCeiling ?? DEFAULT_HOST_TIMEOUT_MS;
@@ -629,6 +722,7 @@ async function handleToolCall(toolName, args = {}) {
     const outLines = [
       `DSH 桌面端实时桥状态: 在线 (bridge v${health.version || '?'}, mcp v${SERVER_VERSION}, PID=${health.pid}, ${activeUrl})`,
       `WAIT_SCRIPT: ${WAIT_SCRIPT_PATH}`,
+      capabilityLabel,
       `原生提问监听: ${health.questionListenerRegistered ? '已注册（实际作答以 CAN_ANSWER 为准）' : '未注册或桥接端尚未更新，使用桌面交互'}`,
       `DSH 版本: ${health.dshVersion || '未探测到'}（${minimum}实机基线 ${health.testedMaxVersion || '?'}）`,
       `外包默认模型: ${outsourceModel}（仅新建会话生效；续聊沿用会话当前模型） | 默认推理强度: ${reasoningLabel}`,
@@ -636,6 +730,7 @@ async function handleToolCall(toolName, args = {}) {
       `默认外包 Preset: ${cfg.defaultAgentPreset || health.defaultAgentPreset || 'standard'} | 默认访问模式: ${cfg.defaultAccessMode || 'write'} | 运行中任务数: ${health.activeTasks ?? 0}`,
       `会话自动复用: ${reuseLabel} | 来源标识: ${sourceHost} | 来源会话: ${convSourceLabel} | 自动创建工作区: ${cfg.autoCreateWorkspace === true ? '开启' : '关闭'}`,
       `设置页同步等待上限: ${timeoutSec}s | 待审批快速唤醒: ${pendingInputLabel} | 卡死熔断阈值: ${stallSec}s | 超长落盘阈值: ${cfg.inlineSummaryLimit ?? health.inlineSummaryLimit ?? 8000} 字符`,
+      `流式保活心跳: ${streamHeartbeatLabel} | 流式监听状态: ${streamListenerLabel}`,
       `客户端/宿主超时: 宿主天花板 ${hostCeilingLabel} | ${clientTimeoutLabel}`,
       `桌面端默认执行模型: ${def}`,
     ];
@@ -652,17 +747,34 @@ async function handleToolCall(toolName, args = {}) {
     }
     if (locksText) {
       outLines.push('', '当前活跃目录写锁:', locksText);
+    } else if (health.cwdLocks && Array.isArray(health.cwdLocks) && health.cwdLocks.length === 0) {
+      outLines.push('', '当前活跃目录写锁:', '（无）');
     }
-    if (mcpText) {
-      outLines.push('', 'DSH 已配置 MCP 服务（可直接委派 DSH 调用，无需主模型代劳）:', mcpText);
+    if (Array.isArray(health.mcpServers)) {
+      outLines.push('', 'DSH 已配置 MCP 服务（可直接委派 DSH 调用，无需主模型代劳）:', mcpText || '（无）');
     }
-    if (skillsText) {
-      outLines.push('', 'DSH 已安装 Skill 清单（可直接指挥 DSH 调用，无需编排端重复安装）:', skillsText);
+    if (Array.isArray(health.skills)) {
+      outLines.push('', 'DSH 已安装 Skill 清单（可直接指挥 DSH 调用，无需编排端重复安装）:', skillsText || '（无）');
     }
     if (convSessionsText) {
       outLines.push('', '当前来源会话已关联的 DSH 会话（继续处理请优先原地续写）:', convSessionsText);
     }
-    outLines.push('', '已注册 DSH 工作区:', wsText || '（无）', '', '可用执行模型列表:', modelsText || '（无）');
+    if (health.reports && typeof health.reports === 'object') {
+      const reportDir = health.reports.reportDirResolved || health.reports.dir || '未知';
+      outLines.push(
+        '',
+        `报告目录: ${reportDir} | 报告文件数: ${health.reports.fileCount ?? 0} | 落盘阈值: ${cfg.inlineSummaryLimit ?? health.inlineSummaryLimit ?? 8000} 字符`,
+      );
+    }
+    if (Array.isArray(health.workspaces)) {
+      const workspacesHeading = health.workspacesFilteredByCwd
+        ? `已注册 DSH 工作区（按 cwd 过滤：匹配 ${health.workspaces.length} / 共 ${health.totalWorkspaces ?? '?'} 个）:`
+        : '已注册 DSH 工作区:';
+      outLines.push('', workspacesHeading, wsText || '（无）');
+    }
+    if (wantModels || modelsCatalog || health.modelsError || modelsError) {
+      outLines.push('', '可用执行模型列表:', modelsText || '（无）');
+    }
     return { text: outLines.join('\n'), isError: false };
   }
 

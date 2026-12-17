@@ -1051,6 +1051,18 @@ var DEFAULT_REPORT_TEMPLATE = "{sessionId}-{timestamp}.md";
 var REUSE_DEFAULT_MINUTES = 120;
 var PENDING_INPUT_DEFAULT_SEC = 10;
 var STALL_DEFAULT_SEC = 180;
+var STREAM_HEARTBEAT_FALLBACK_SEC = 90;
+function resolveEffectiveStreamHeartbeatSec(streamHeartbeatSec, stallTimeoutSec) {
+  if (streamHeartbeatSec !== null) {
+    const manual = Number(streamHeartbeatSec);
+    if (Number.isFinite(manual)) return Math.max(0, Math.min(1800, Math.round(manual)));
+  }
+  const stall = Number(stallTimeoutSec);
+  if (Number.isFinite(stall) && stall > 0) {
+    return Math.max(1, Math.min(1800, Math.floor(stall / 2)));
+  }
+  return STREAM_HEARTBEAT_FALLBACK_SEC;
+}
 function calcOffloadPreview(limit) {
   const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.round(limit) : 8e3;
   const step = safeLimit >= 8e3 ? 500 : 100;
@@ -1074,6 +1086,7 @@ function toForm(config) {
     defaultTimeoutSec: String(config.defaultTimeoutSec),
     defaultStallTimeoutSec: String(config.defaultStallTimeoutSec),
     pendingInputNotifySec: String(config.pendingInputNotifySec ?? PENDING_INPUT_DEFAULT_SEC),
+    streamHeartbeatSec: config.streamHeartbeatSec === null || config.streamHeartbeatSec === void 0 ? "" : String(config.streamHeartbeatSec),
     inlineSummaryLimit: String(config.inlineSummaryLimit),
     offloadHeadChars: String(config.offloadHeadChars),
     offloadTailChars: String(config.offloadTailChars),
@@ -1097,6 +1110,7 @@ function fromForm(form, sticky) {
     defaultTimeoutSec: num(form.defaultTimeoutSec, sticky.defaultTimeoutSec),
     defaultStallTimeoutSec: num(form.defaultStallTimeoutSec, sticky.defaultStallTimeoutSec),
     pendingInputNotifySec: num(form.pendingInputNotifySec, sticky.pendingInputNotifySec ?? PENDING_INPUT_DEFAULT_SEC),
+    streamHeartbeatSec: form.streamHeartbeatSec.trim() === "" ? null : num(form.streamHeartbeatSec, sticky.streamHeartbeatSec ?? STREAM_HEARTBEAT_FALLBACK_SEC),
     inlineSummaryLimit: num(form.inlineSummaryLimit, sticky.inlineSummaryLimit),
     defaultAccessMode: form.defaultAccessMode,
     reportDir: form.reportDir.trim(),
@@ -1213,6 +1227,7 @@ function BridgeSettings() {
   const [error, setError] = (0, import_react3.useState)("");
   const [notice, setNotice] = (0, import_react3.useState)("");
   const { armed, confirm } = useArmedConfirm();
+  const streamHeartbeatRestoreRef = (0, import_react3.useRef)("");
   const showNotice = (0, import_react3.useCallback)((text) => {
     setNotice(text);
     setNoticeKey((key) => key + 1);
@@ -1303,6 +1318,11 @@ function BridgeSettings() {
   const pendingInputEnabled = form !== null && form.pendingInputNotifySec.trim() !== "0";
   const stallSeconds = Number(form?.defaultStallTimeoutSec) || 0;
   const stallEnabled = form !== null && form.defaultStallTimeoutSec.trim() !== "0";
+  const streamHeartbeatAuto = form !== null && form.streamHeartbeatSec.trim() === "";
+  const streamHeartbeatSeconds = Number(form?.streamHeartbeatSec) || 0;
+  const streamHeartbeatEnabled = form !== null && form.streamHeartbeatSec.trim() !== "0";
+  const effectiveStreamHeartbeatSec = streamHeartbeatAuto ? resolveEffectiveStreamHeartbeatSec(null, stallSeconds) : streamHeartbeatSeconds;
+  const streamHeartbeatSliderValue = streamHeartbeatAuto ? String(effectiveStreamHeartbeatSec) : form?.streamHeartbeatSec ?? "";
   const presetOptionRows = (0, import_react3.useMemo)(() => {
     const rows = /* @__PURE__ */ new Map();
     for (const [id, meta] of Object.entries(BUILTIN_PRESETS)) {
@@ -1688,7 +1708,7 @@ function BridgeSettings() {
     DurationSliderCell,
     {
       title: "\u5361\u6B7B\u7194\u65AD\u4FDD\u62A4",
-      note: "\u4E3B\u4F1A\u8BDD\u3001\u5B50\u4EE3\u7406\u4E0E\u540E\u53F0\u4EFB\u52A1\u5747\u65E0\u8FDB\u5C55\u65F6\u56DE\u62A5 STALLED\uFF0C\u6309\u6574\u5206\u949F\u6B65\u8FDB",
+      note: "\u4E3B\u4F1A\u8BDD\u3001\u5B50\u4EE3\u7406\u3001\u540E\u53F0\u4EFB\u52A1\u4E0E\u6D41\u5F0F\u8F93\u51FA\u5747\u65E0\u8FDB\u5C55\u65F6\u56DE\u62A5 STALLED\uFF0C\u6309\u6574\u5206\u949F\u6B65\u8FDB",
       valueSec: form.defaultStallTimeoutSec,
       unit: "m",
       min: 1,
@@ -1699,6 +1719,29 @@ function BridgeSettings() {
       canDisable: true,
       onToggle: (next) => update("defaultStallTimeoutSec", next ? String(stallSeconds || STALL_DEFAULT_SEC) : "0"),
       onChangeSec: (next) => update("defaultStallTimeoutSec", next)
+    }
+  ), /* @__PURE__ */ import_react3.default.createElement(
+    DurationSliderCell,
+    {
+      title: "\u6D41\u5F0F\u8F93\u51FA\u4FDD\u6D3B",
+      note: streamHeartbeatAuto ? "\u81EA\u52A8\u8DDF\u968F\u5361\u6B7B\u9608\u503C\u5BF9\u534A\uFF08\u624B\u52A8\u62D6\u52A8\u540E\u56FA\u5B9A\u4E3A\u81EA\u5B9A\u4E49\u503C\uFF09" : streamHeartbeatEnabled ? "\u5DF2\u624B\u52A8\u8BBE\u7F6E\uFF0C\u4FEE\u6539\u5361\u6B7B\u9608\u503C\u4E0D\u518D\u8054\u52A8" : "\u5DF2\u624B\u52A8\u5173\u95ED\uFF1B\u91CD\u65B0\u5F00\u542F\u4F1A\u6062\u590D\u4E0A\u6B21\u8BBE\u7F6E\u6216\u81EA\u52A8\u8DDF\u968F",
+      valueSec: streamHeartbeatSliderValue,
+      unit: "s",
+      min: 5,
+      max: 450,
+      minLabel: "5 \u79D2",
+      maxLabel: "7 \u5206 30 \u79D2",
+      enabled: streamHeartbeatEnabled,
+      canDisable: true,
+      onToggle: (next) => {
+        if (next) {
+          update("streamHeartbeatSec", streamHeartbeatRestoreRef.current);
+        } else {
+          streamHeartbeatRestoreRef.current = form?.streamHeartbeatSec ?? "";
+          update("streamHeartbeatSec", "0");
+        }
+      },
+      onChangeSec: (next) => update("streamHeartbeatSec", next)
     }
   ), /* @__PURE__ */ import_react3.default.createElement(
     Cell,

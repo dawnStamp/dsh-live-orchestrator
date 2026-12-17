@@ -63,7 +63,7 @@ Open **Settings → 协同编排** inside DSH Desktop:
 
 1. Under **One-Click Host Integration**, select **Antigravity** or **Codex** from the dropdown and click **One-Click Connect** to register the MCP server and install the skill. You can connect multiple clients independently. The dropdown only selects which client to manage. Session titles automatically identify the client that dispatched the task.
 2. Restart the target Antigravity / Codex client and open a **new conversation**.
-3. Ask the host model to run `dsh_status` — once you see the bridge online along with your workspaces and model catalog, you are ready to go.
+3. Ask the host model to run `dsh_status` — once you see the bridge online and your workspace list, you are ready to go; request models or skills on demand with `detail: "full"` or `fields`.
 
 You can also run the same setup from the CLI in your installed plugin directory (or local source directory):
 
@@ -132,7 +132,7 @@ The DSH Settings panel displays the exact local path to `mcp-server/server.mjs`.
   <tr>
     <td width="50%" valign="top">
       <strong>Stall Detection &amp; Report Offload</strong><br />
-      Monitors active session progress and returns <code>STATUS: STALLED</code> without killing the DSH session when idle exceeds the threshold. Oversized outputs automatically offload to <code>$DSH_HOME/live-bridge-reports/</code> with head/tail previews.
+      Monitors active session progress (including LLM streaming with a configurable heartbeat) and returns <code>STATUS: STALLED</code> without killing the DSH session when idle exceeds the threshold with no streaming output or new events. Oversized outputs automatically offload to <code>$DSH_HOME/live-bridge-reports/</code> with head/tail previews.
     </td>
     <td width="50%" valign="top">
       <strong>Hot-Reload Settings UI &amp; Loopback Security</strong><br />
@@ -242,11 +242,13 @@ node "<WAIT_SCRIPT>" "<sessionId>"
 
 | Tool | Required Args | Optional Args | Description |
 | --- | --- | --- | --- |
-| `dsh_status` | *none* | `sessionId`, `sourceConversationId`, `waitMs` | Omit `sessionId` to inspect bridge health, hot config, active locks, configured DSH MCPs, linked sessions, workspaces, and models. Pass `sessionId` to query task progress or final report (`waitMs` supports `0–60000` long polling). |
+| `dsh_status` | *none* | `sessionId`, `sourceConversationId`, `cwd`, `includeSkills`, `detail`, `fields`, `waitMs` | Omit `sessionId` to query bridge capabilities on demand (default `standard`; no Skill scan or model load unless requested; `detail` is `compact`/`standard`/`full`, `fields` selects sections, `cwd` filters workspaces/sessions/locks). Pass `sessionId` to query task progress or final report (`waitMs` supports `0–60000` long polling). |
 | `dsh_run` | `task`, `cwd` | `sourceConversationId`, `sourceHost`, `title`, `forceNewSession`, `accessMode`, `agentPreset`, `provider`, `model`, `reasoningEffort`, `wait`, `stallTimeoutSec`, `inlineSummaryLimit`, `autoCreateWorkspace`, `enforceProtocol`, `timeoutMs` | Dispatch a write or read-only task to DSH, automatically routing to the matching workspace and reusing the latest idle session for the same `sourceConversationId + cwd` unless `forceNewSession: true`. |
 | `dsh_resume` | `sessionId`, `message` | `cwd`, `accessMode`, `provider`, `model`, `reasoningEffort`, `wait`, `stallTimeoutSec`, `inlineSummaryLimit`, `timeoutMs` | Continue an existing DSH session in place for follow-ups, answering `NEED_INPUT`, or applying diff review fixes. |
 | `dsh_answer` | `sessionId`, `sourceConversationId`, `requestId` | `answers`, `delegateToDesktop` | Answer the current native question or hand it to DSH Desktop. |
 | `dsh_cancel` | `sessionId` | *none* | Cancel an active turn in DSH Desktop and release its directory write lock. |
+
+**Bridge endpoints:** anonymous `GET /health` returns only online status and basic versions; token-authenticated `GET /capabilities` (and `GET /health` with a valid token) supports `detail`, `fields`, `cwd`, `sourceConversationId`, and `includeSkills` for on-demand capability responses.
 
 ### Background Waiter (`mcp-server/wait.mjs`)
 
@@ -304,7 +306,8 @@ Classification prefers DSH's structured error fields (`reason.error.code` / `sta
 | `reuseMaxIdleMinutes` | `0` | Max idle minutes before creating a fresh session (`0` = unlimited) |
 | `autoCreateWorkspace` | `false` | Automatically register `cwd` as a DSH workspace when unmatched |
 | `defaultTimeoutSec` | `600` | Sync wait timeout in seconds (`30–3600`) |
-| `defaultStallTimeoutSec` | `180` | Idle seconds across the session tree (including subagents &amp; active jobs) before reporting `STATUS: STALLED` (`0–3600`, `0` disables) |
+| `defaultStallTimeoutSec` | `180` | Idle seconds across LLM streaming, the session tree (including subagents &amp; active jobs) before reporting `STATUS: STALLED` (`0–3600`, `0` disables) |
+| `streamHeartbeatSec` | `null` | LLM streaming keepalive heartbeat throttle in seconds; `null` follows half of the stall threshold (`180s` → `90s`), a manual value (`1–1800`) stops auto-follow, `0` disables stream keepalive; settings slider range `5–450` |
 | `inlineSummaryLimit` | `8000` | Max inline characters (`1000–200000`) before offloading to disk |
 | `defaultAccessMode` | `write` | `write` (exclusive lock) or `read-only` (concurrent reads) |
 | `reportDir` | `""` | Custom report directory (empty defaults to `$DSH_HOME/live-bridge-reports`) |

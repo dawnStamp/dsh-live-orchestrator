@@ -12,7 +12,7 @@
 ## 暴露工具
 
 - `dsh_status`：
-  - 不传 `sessionId`：探测实时桥健康状态，返回桥接与 DSH 版本、`WAIT_SCRIPT` 路径、当前生效的设置页配置、活跃目录写锁、DSH 已配置 MCP 清单、可用模型与已注册工作区，以及可选 `sourceConversationId` 关联的历史 DSH 会话。
+  - 不传 `sessionId`：按需探测实时桥能力（默认 `standard`，不扫描 Skill、不加载模型；支持 `detail=compact|standard|full`、`fields`、`cwd`、`sourceConversationId`、`includeSkills`），返回版本、配置摘要、工作区、写锁、MCP、关联会话及按需的 Skill/模型/报告信息；并展示流式保活心跳 `streamHeartbeatSec`（`null` 自动跟随卡死阈值对半，手动设置后固定）与流式监听状态。
   - 传入 `sessionId`：查询异步任务的实时进度、`STALLED` 状态或最终完成报告（支持 `waitMs` 0~60000ms 长轮询）。
 - `dsh_run`：向 DSH 桌面端派发开发、修改或只读排查任务，按 `<任务标题> <来源标识>:<sourceConversationId>` 命名并归入 `cwd` 对应工作区；默认在同 `sourceConversationId + cwd` 下自动复用最近空闲会话（传 `forceNewSession: true` 强开新会话）；支持 `accessMode`（`write` / `read-only`）、`agentPreset`、`provider` / `model`、`reasoningEffort`、`wait`、`stallTimeoutSec`、`inlineSummaryLimit`、`autoCreateWorkspace` 等参数。
 - `dsh_resume`：沿用已有 `sessionId` 原地续聊，用于继续跟进同一任务、回答 `NEED_INPUT` 疑问或按 Diff 意见修正。
@@ -45,7 +45,7 @@
 
 同步调用（`wait !== false`）且未显式传入 `timeoutMs` 时，客户端按以下优先级解析同步等待上限：
 
-1. 读取桥端 `GET /health` 的 `config.defaultTimeoutSec`；
+1. 读取桥端 `GET /capabilities?detail=compact&fields=config` 的 `config.defaultTimeoutSec`（旧版 Bridge 无该端点时回退 `GET /health`）；
 2. 失败时回退读取本地 `~/.dsh/live-bridge-config.json` 中的 `defaultTimeoutSec`；
 3. 均不可用时回退 `600` 秒。
 

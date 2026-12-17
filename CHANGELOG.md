@@ -2,6 +2,18 @@
 
 本文档记录 `dsh-live-orchestrator` 每个版本的可见变更。版本号遵循语义化版本规范（Semantic Versioning）。
 
+## [1.0.11] - 2026-12-17
+
+### 修复
+- **修复长思维链/流式输出期间误报 `STALLED`**：桥接层接入 DSH 进程内 `agent/assistant-stream` 流式事件，采用插件级单监听并按 `streamHeartbeatSec` 节流刷新 tracker 活跃时间戳；覆盖主会话与子代理，不读取/缓存任何流式文本，回调开销接近零。`buildRunningSnapshot` 新增轻量流式状态字段，`wait.mjs`/`dsh_status` 的 `RUNNING` 报告显示流式活跃提示，`STALLED` 报告明确区分无流式输出与事件进展。
+- **新增流式保活配置 `streamHeartbeatSec`**：默认 `null` 自动跟随卡死熔断阈值对半计算（180s → 90s），手动设置 `1~1800` 秒后固定为自定义值、不再随卡死阈值联动，`0` 为手动关闭；设置页「超时与报告落盘」新增纯滑块「流式输出保活」（5~450 秒，支持禁用开关），保存后热生效。
+- **拆分匿名探活与鉴权能力查询**：无 `Authorization` 头的 `GET /health` 仅返回在线状态、基础版本与 `authRequired: true`，不执行任何目录扫描、模型加载或 tracker 刷新；携带无效 Bearer token 访问 `/health` 或 `/capabilities` 统一返回 `401 Unauthorized`。
+
+### 变更
+- **新增 `GET /capabilities`（需有效 Bearer token）**：支持 `detail=compact|standard|full`、`fields=...`、`cwd`、`sourceConversationId`、`includeSkills` 查询参数；默认 `standard` 不扫描 Skill、不加载模型列表，`cwd` 可按目录过滤工作区/关联会话/写锁，报告目录与落盘配置仅在 `full` 或请求 `reports` 段时返回。携带有效 token 的 `GET /health` 兼容复用同一响应。
+- **精简 MCP 工具描述与 `dsh_status` 输出**：`TOOLS` 描述压缩约 50%，`dsh_status` 新增 `detail` 与 `fields` 参数，默认按需查询并仅在请求模型时加载模型目录；支持旧版 Bridge 无 `/capabilities` 时回退 `/health`/`/models`。同步更新 `SKILL.md` 与 README 文档。
+- 补齐 `dsh_status` 的 `detail` 三档含义与 `dsh_answer.delegateToDesktop` 参数契约说明；`dsh_status` 输出按配置展示 `流式保活心跳: 90s（跟随卡死阈值对半）` / `30s（自定义）` / `关闭`。
+
 ## [1.0.10] - 2026-12-15
 
 ### 修复

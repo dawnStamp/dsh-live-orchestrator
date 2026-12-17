@@ -1,5 +1,5 @@
 /**
- * dsh-executor 后台等待脚本（v1.0.10，零外部依赖，纯 Node.js ESM）
+ * dsh-executor 后台等待脚本（v1.0.11，零外部依赖，纯 Node.js ESM）
  *
  * 以本地长轮询等待 DSH 报告。Antigravity 可使用后台通知，Codex 可用 --codex 独立等待并通知原线程。
  *
@@ -15,7 +15,7 @@ import {
   resolveBridgeBaseUrl,
 } from './shared.mjs';
 
-const WAIT_SCRIPT_VERSION = '1.0.10';
+const WAIT_SCRIPT_VERSION = '1.0.11';
 
 /** 单次长轮询窗口（毫秒）：30s 既低频又能在 DSH 结束或弹窗唤醒瞬间立刻返回 */
 const POLL_WAIT_MS = 30_000;

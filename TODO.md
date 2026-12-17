@@ -4,7 +4,6 @@
 
 ## 近期重点
 
-- [ ] **精简工具描述，分离探活与能力查询**。精简 MCP `TOOLS` 描述与 `SKILL.md` 重复说明，降低每轮对话上下文开销；匿名 `/health` 只返回在线状态和基础版本，工作区、会话、模型、MCP、Skill、报告目录及详细配置需鉴权。为 `dsh_status` 增加 `compact`、`standard`、`full` 和按需字段，按 `cwd` 过滤，未请求的目录不扫描，未请求的模型不加载，保留 `includeSkills` 兼容性。
 - [ ] **区分工作区已有修改与本轮变更**。在 `v1.0.7` 只读基线审计的基础上扩展到写任务，覆盖已暂存、未暂存、未跟踪文件及同一文件二次修改；并发变更无法归属时明确标记，便于在脏工作区下快速验收本轮改动。
 - [ ] **读取指定会话历史上下文与离线会话状态**。提供只读能力（新增工具或扩展 `dsh_status`），通过 `resolveAgent` 支持读取未常驻内存的历史/离线会话，并从事件流返回最近 N 轮用户提问与助手回复摘要，方便编排端先读上下文再对任意 `sessionId` 原地 `dsh_resume` 续写。
 - [ ] **提取共享任务服务**。从 `http-routes.js` 提取派单、续聊、状态与取消逻辑，统一管理执行参数、权限、写锁、重试与报告，避免多个入口重复追加提示词；作为引入 `taskId` 与后续多入口共用的基础层（建议与「区分会话和任务」合并推进）。
@@ -39,5 +38,26 @@
 
 ## 已完成
 
+- [x] **【需紧急处理】修复长思维链/流式输出期间误报 `STALLED` 卡死熔断（高影响）**。
+  - **问题影响**：在 `reasoningEffort: high` 或单步生成长思考/长代码时，单次 LLM 请求耗时极易超过默认 `defaultStallTimeoutSec = 180s`（3 分钟）。此时 DSH 桌面端实际仍在持续流式输出，但插件会稳定误判为 `STATUS: STALLED`，导致 `wait.mjs` 提前中断等待、编排端误报任务卡死并打断协作流（容易诱发用户误操作取消仍在正常运行的写任务）。
+  - **根因定位**：`lib/turn-executor.js`（`refreshTrackerActivity`，L226-L295）每 5 秒轮询活跃度时，**仅监测三类已落盘/离散状态**：主会话事件序号 `agent.session.seq`、子代理树状态/序号、后台命令 Job 输出字节数；**未监听 LLM 流式 chunk / reasoning delta 增量事件**。而在 DSH 中，单步流式推理/生成必须等到整条 `assistant/message` 结束后才会落盘并递增 `session.seq`，流式生成超过 180s 即触发 L341-L353 置 `stalled = true`，`mcp-server/wait.mjs`（L92）收到非 `RUNNING` 后直接退出。
+  - **2026-12-16 实机排查实录**：
+    - 环境：`bridge v1.0.10` / `mcp v1.0.10` / `DSH 0.3.0-rc.2` / `agentPreset: ptc` / `model: <provider>/<model> (high)` / `defaultStallTimeoutSec: 180`。
+    - 会话：`<session-id>`（工作区 `<workspace>`）。
+    - 日志路径：`~/.dsh/sessions/<workspace-slug>/<session-id>/session.v4.jsonl.zstd`（说明：DSH v4 会话日志为多帧拼接 zstd，查询时需按 zstd 帧魔数 `28 B5 2F FD` 分帧解压后再逐行解析 JSON 事件的 `seq`/`time`/`type`/`data`）。
+    - 时间线证据：
+      1. `10:38:03`（`seq=884`）：触发 `step/start`，进入单步深度推理；
+      2. `10:41:04`（`ELAPSED: 283.04s`、`TOOL_CALLS: 4`、`IDLE: 181s`）：模型仍在流式输出，`session.seq` 未增 → 触发插件 180s 卡死判定，`wait.mjs` 退出并回报 `STALLED`；`10:41` 立即复查 `dsh_status` 仍报 `STALLED`（`IDLE: 190s`），无 `PENDING_INPUTS`/`BLOCK_REASON`；
+      3. `10:42:22`（`seq=885`，单步间隔 **`259.1s`**）：`assistant/message` 落盘，单步 `usage` 为 `inputTokens: 5918, outputTokens: 44870, cacheReadTokens: 341248, totalTokens: 392036`，其中 `reasoning` 思维链长达 **`164,331` 字符** + `tool-call` `1,272` 字符；
+      4. `10:42:22` 之后：`session.seq` 恢复推进，插件自动清掉 `stalled`；`10:44` 查询 `dsh_status` 已恢复 `STATUS: RUNNING`（`ELAPSED: 503.75s`、`TOOL_CALLS: 17`），证实 DSH 全程正常执行未曾卡死。
+  - **根治方案方向**：
+    1. 在 `lib/turn-executor.js` 中接入 DSH 宿主/Agent 的 **LLM 流式输出增量事件**（reasoning/text/tool-call delta 或流式活跃时间戳），旁路监听仅刷新 `tracker.lastActivityAt` 并清除 `stalled`；
+    2. **流式心跳更新频率可配置**：流式增量刷新/探测时间戳按间隔节流，**默认跟随卡死阈值对半（180s 时为 90s），手动设置后固定为自定义值**，并纳入协同编排配置项（`config-store.js`、设置页 UI 及能力查询配置展示，支持按需调整）；
+    3. 在 `lib/dsh-adapter.js` 中封装流式事件订阅与版本兼容（不支持流式订阅的旧版宿主需安全降级并在状态中提示，避免静默误报）；
+    4. 排查 `buildRunningSnapshot` / `wait.mjs`：区分「真卡死（无流式也无事件）」与「长推理活跃中」，并评估是否同步调整 `defaultStallTimeoutSec` 默认值。
+  - **实现约束（性能与 0 Token 保障）**：
+    - **节流防高频开销**：流式 chunk 每秒可能触发几十次，回调里必须做轻量节流（按配置间隔，默认自动取卡死阈值一半；例如 180s → 90s），**不缓存、不拼接任何 chunk 文本**，确保 CPU 和内存开销几乎为零；
+    - **不把流式正文塞进 `dsh_status`**：如需在 `dsh_status` 中展示“长推理活跃中”，**只返回一个布尔标记或最近活跃秒数**，严禁把 reasoning / 流式文本带回给编排端，保证编排端与执行端 **0 额外 Token 成本**。
+- [x] **精简工具描述，分离探活与能力查询**。精简 MCP `TOOLS` 描述与 `SKILL.md` 重复说明，降低每轮对话上下文开销；匿名 `/health` 只返回在线状态和基础版本，工作区、会话、模型、MCP、Skill、报告目录及详细配置需鉴权。为 `dsh_status` 增加 `compact`、`standard`、`full` 和按需字段，按 `cwd` 过滤，未请求的目录不扫描，未请求的模型不加载，保留 `includeSkills` 兼容性。
 - [x] **拆分 `lib/index.js`**。按会话管理、执行与兜底、报告、HTTP 路由及独立 DSH 宿主适配层（`lib/dsh-adapter.js`）逐步拆分，保持现有协议兼容，为后续内部编排与用量统计铺路。
 - [x] **`dsh_status` 透传 DSH 已安装 Skill 清单**。仿照已配置 MCP 清单透传机制，在 `dsh_status` 中按需返回 DSH 本机已挂载技能的名称与一句话简介（如 `app-deploy`、`addTableFields` 等），使编排端无需自行安装执行类技能也能准确识别并指挥 DSH 调用。

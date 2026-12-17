@@ -63,7 +63,7 @@ dsh plugin --profile desktop add github:dawnStamp/dsh-live-orchestrator
 
 1. 在 **「编排端一键接入」** 下拉框选择 **Antigravity** 或 **Codex**，点击 **「一键接入」** 写入 MCP 配置并安装编排技能。切换选项只改变当前管理对象，可分别接入多个客户端。会话标题自动使用发起任务的编排端名称。
 2. 重启对应的 Antigravity / Codex 客户端并**新开一个会话**。
-3. 在新会话中让主模型调用 `dsh_status`，看到 `DSH 桌面端实时桥状态: 在线` 及工作区与模型列表即可开始使用。
+3. 在新会话中让主模型调用 `dsh_status`，看到 `DSH 桌面端实时桥状态: 在线` 及工作区信息即可开始使用；需要模型或 Skill 清单时按需传 `detail: "full"` 或 `fields`。
 
 也可以在已安装的插件目录（或本地源码目录）中通过命令行一键完成接入：
 
@@ -132,7 +132,7 @@ dsh plugin --profile desktop add link:/path/to/dsh-live-orchestrator
   <tr>
     <td width="50%" valign="top">
       <strong>卡死熔断与超长报告落盘</strong><br />
-      持续监控会话活跃度，超出阈值无新事件推进时返回 <code>STATUS: STALLED</code> 提示排查而不强杀 DSH 会话；超长报告自动落盘至 <code>$DSH_HOME/live-bridge-reports/</code> 并回传首尾预览与路径。
+      持续监控会话活跃度（含可配置心跳的 LLM 流式输出），超出阈值且无流式输出与新事件推进时返回 <code>STATUS: STALLED</code> 提示排查而不强杀 DSH 会话；超长报告自动落盘至 <code>$DSH_HOME/live-bridge-reports/</code> 并回传首尾预览与路径。
     </td>
     <td width="50%" valign="top">
       <strong>设置页热生效与本机安全鉴权</strong><br />
@@ -242,11 +242,13 @@ node "<WAIT_SCRIPT>" "<sessionId>"
 
 | 工具名 | 必填参数 | 可选参数 | 说明 |
 | --- | --- | --- | --- |
-| `dsh_status` | *无* | `sessionId`, `sourceConversationId`, `waitMs` | 不传 `sessionId` 时返回桥接状态、热生效配置、写锁、DSH 已配 MCP、关联历史会话、工作区与模型列表；传 `sessionId` 时查询任务实时进度或结果（`waitMs` 支持 `0–60000` 长轮询）。 |
+| `dsh_status` | *无* | `sessionId`, `sourceConversationId`, `cwd`, `includeSkills`, `detail`, `fields`, `waitMs` | 不传 `sessionId` 时按需查询桥接能力（默认 `standard`，不扫描 Skill、不加载模型；`detail` 可选 `compact`/`standard`/`full`，`fields` 可按段选择，`cwd` 可过滤工作区/关联会话/写锁）；传 `sessionId` 时查询任务实时进度或结果（`waitMs` 支持 `0–60000` 长轮询）。 |
 | `dsh_run` | `task`, `cwd` | `sourceConversationId`, `sourceHost`, `title`, `forceNewSession`, `accessMode`, `agentPreset`, `provider`, `model`, `reasoningEffort`, `wait`, `stallTimeoutSec`, `inlineSummaryLimit`, `autoCreateWorkspace`, `enforceProtocol`, `timeoutMs` | 派发编码或只读排查任务到 DSH，自动归入匹配工作区，并默认复用同 `sourceConversationId + cwd` 下最近的空闲会话（传 `forceNewSession: true` 强开新会话）。 |
 | `dsh_resume` | `sessionId`, `message` | `cwd`, `accessMode`, `provider`, `model`, `reasoningEffort`, `wait`, `stallTimeoutSec`, `inlineSummaryLimit`, `timeoutMs` | 沿用已有 DSH `sessionId` 原地续聊，用于多轮继续处理、回答 `NEED_INPUT` 疑问或按 Diff 微调。 |
 | `dsh_answer` | `sessionId`, `sourceConversationId`, `requestId` | `answers`, `delegateToDesktop` | 回答当前普通原生提问，或转交 DSH 桌面。 |
 | `dsh_cancel` | `sessionId` | *无* | 取消 DSH 桌面端中运行中的指定会话轮次并释放目录写锁。 |
+
+**桥接端点**：匿名 `GET /health` 仅返回在线状态与基础版本；携带有效 Bearer token 的 `GET /capabilities`（以及带 token 的 `GET /health`）支持 `detail`、`fields`、`cwd`、`sourceConversationId`、`includeSkills` 按需返回能力信息。
 
 ### 后台等待脚本（`mcp-server/wait.mjs`）
 
@@ -304,7 +306,8 @@ node "<path-to-package>/mcp-server/wait.mjs" "<sessionId>" [maxMinutes]
 | `reuseMaxIdleMinutes` | `0` | 会话自动复用的空闲有效期（分钟，`0` 表示不限） |
 | `autoCreateWorkspace` | `false` | `cwd` 未匹配到 DSH 工作区时是否自动创建 |
 | `defaultTimeoutSec` | `600` | 同步等待超时上限（`30–3600` 秒） |
-| `defaultStallTimeoutSec` | `180` | 主会话及子代理树、活跃后台任务均无新进展时的卡死判定阈值（`0–3600` 秒，`0` 为关闭） |
+| `defaultStallTimeoutSec` | `180` | 主会话、LLM 流式输出、子代理树及活跃后台任务均无新进展时的卡死判定阈值（`0–3600` 秒，`0` 为关闭） |
+| `streamHeartbeatSec` | `null` | LLM 流式输出保活心跳节流秒数；`null` 自动跟随卡死阈值对半（`180s` → `90s`），手动设置（`1–1800`）后不再联动，`0` 为手动关闭；设置页滑块范围 `5–450` 秒 |
 | `inlineSummaryLimit` | `8000` | 内联摘要最大字符数（`1000–200000`），超出自动落盘 |
 | `defaultAccessMode` | `write` | `write`（同目录独占写锁）或 `read-only`（同目录并发只读） |
 | `reportDir` | `""` | 自定义超长报告保存目录（留空使用 `$DSH_HOME/live-bridge-reports`） |

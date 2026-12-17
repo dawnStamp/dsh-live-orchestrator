@@ -24,10 +24,24 @@ const BUILTIN_PRESETS = {
 /** 报告文件名默认模板（与后端一致） */
 const DEFAULT_REPORT_TEMPLATE = "{sessionId}-{timestamp}.md";
 
-/** 复用有效期、待审批快速唤醒、卡死熔断开启时的默认值 */
+/** 复用有效期、待审批快速唤醒、卡死熔断与流式保活开启时的默认值 */
 const REUSE_DEFAULT_MINUTES = 120;
 const PENDING_INPUT_DEFAULT_SEC = 10;
 const STALL_DEFAULT_SEC = 180;
+const STREAM_HEARTBEAT_FALLBACK_SEC = 90;
+
+/** 与 lib/config-store.js 的自动对半规则保持一致，供设置页实时展示 */
+function resolveEffectiveStreamHeartbeatSec(streamHeartbeatSec: number | null, stallTimeoutSec: number): number {
+  if (streamHeartbeatSec !== null) {
+    const manual = Number(streamHeartbeatSec);
+    if (Number.isFinite(manual)) return Math.max(0, Math.min(1800, Math.round(manual)));
+  }
+  const stall = Number(stallTimeoutSec);
+  if (Number.isFinite(stall) && stall > 0) {
+    return Math.max(1, Math.min(1800, Math.floor(stall / 2)));
+  }
+  return STREAM_HEARTBEAT_FALLBACK_SEC;
+}
 
 /** 与后端 computeScaledOffloadPreview 一致的等比首尾预览估算，供设置页实时展示 */
 function calcOffloadPreview(limit: number): { head: number; tail: number; total: number } {
@@ -59,6 +73,7 @@ type NumericField =
   | "defaultTimeoutSec"
   | "defaultStallTimeoutSec"
   | "pendingInputNotifySec"
+  | "streamHeartbeatSec"
   | "inlineSummaryLimit"
   | "offloadHeadChars"
   | "offloadTailChars"
@@ -74,6 +89,10 @@ function toForm(config: BridgeConfig): FormValue {
     defaultTimeoutSec: String(config.defaultTimeoutSec),
     defaultStallTimeoutSec: String(config.defaultStallTimeoutSec),
     pendingInputNotifySec: String(config.pendingInputNotifySec ?? PENDING_INPUT_DEFAULT_SEC),
+    streamHeartbeatSec:
+      config.streamHeartbeatSec === null || config.streamHeartbeatSec === undefined
+        ? ""
+        : String(config.streamHeartbeatSec),
     inlineSummaryLimit: String(config.inlineSummaryLimit),
     offloadHeadChars: String(config.offloadHeadChars),
     offloadTailChars: String(config.offloadTailChars),
@@ -99,6 +118,10 @@ function fromForm(form: FormValue, sticky: BridgeConfig): BridgeConfig {
     defaultTimeoutSec: num(form.defaultTimeoutSec, sticky.defaultTimeoutSec),
     defaultStallTimeoutSec: num(form.defaultStallTimeoutSec, sticky.defaultStallTimeoutSec),
     pendingInputNotifySec: num(form.pendingInputNotifySec, sticky.pendingInputNotifySec ?? PENDING_INPUT_DEFAULT_SEC),
+    streamHeartbeatSec:
+      form.streamHeartbeatSec.trim() === ""
+        ? null
+        : num(form.streamHeartbeatSec, sticky.streamHeartbeatSec ?? STREAM_HEARTBEAT_FALLBACK_SEC),
     inlineSummaryLimit: num(form.inlineSummaryLimit, sticky.inlineSummaryLimit),
     defaultAccessMode: form.defaultAccessMode,
     reportDir: form.reportDir.trim(),
@@ -294,6 +317,8 @@ export function BridgeSettings() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const { armed, confirm } = useArmedConfirm();
+  /** 记住关闭流式保活前的取值：空串代表自动跟随，正整数字符串代表手动值 */
+  const streamHeartbeatRestoreRef = useRef("");
 
   /** 成功提示：每次递增 key 以重启动画与自动淡出计时 */
   const showNotice = useCallback((text: string) => {
@@ -414,6 +439,15 @@ export function BridgeSettings() {
   const pendingInputEnabled = form !== null && form.pendingInputNotifySec.trim() !== "0";
   const stallSeconds = Number(form?.defaultStallTimeoutSec) || 0;
   const stallEnabled = form !== null && form.defaultStallTimeoutSec.trim() !== "0";
+  const streamHeartbeatAuto = form !== null && form.streamHeartbeatSec.trim() === "";
+  const streamHeartbeatSeconds = Number(form?.streamHeartbeatSec) || 0;
+  const streamHeartbeatEnabled = form !== null && form.streamHeartbeatSec.trim() !== "0";
+  const effectiveStreamHeartbeatSec = streamHeartbeatAuto
+    ? resolveEffectiveStreamHeartbeatSec(null, stallSeconds)
+    : streamHeartbeatSeconds;
+  const streamHeartbeatSliderValue = streamHeartbeatAuto
+    ? String(effectiveStreamHeartbeatSec)
+    : form?.streamHeartbeatSec ?? "";
 
   /**
    * 预设下拉选项：以 DSH 实时列表为准，与内置四预设按 id 去重合并（实时名优先），
@@ -925,7 +959,7 @@ export function BridgeSettings() {
         />
         <DurationSliderCell
           title="卡死熔断保护"
-          note="主会话、子代理与后台任务均无进展时回报 STALLED，按整分钟步进"
+          note="主会话、子代理、后台任务与流式输出均无进展时回报 STALLED，按整分钟步进"
           valueSec={form.defaultStallTimeoutSec}
           unit="m"
           min={1}
@@ -936,6 +970,33 @@ export function BridgeSettings() {
           canDisable
           onToggle={(next) => update("defaultStallTimeoutSec", next ? String(stallSeconds || STALL_DEFAULT_SEC) : "0")}
           onChangeSec={(next) => update("defaultStallTimeoutSec", next)}
+        />
+        <DurationSliderCell
+          title="流式输出保活"
+          note={
+            streamHeartbeatAuto
+              ? "自动跟随卡死阈值对半（手动拖动后固定为自定义值）"
+              : streamHeartbeatEnabled
+                ? "已手动设置，修改卡死阈值不再联动"
+                : "已手动关闭；重新开启会恢复上次设置或自动跟随"
+          }
+          valueSec={streamHeartbeatSliderValue}
+          unit="s"
+          min={5}
+          max={450}
+          minLabel="5 秒"
+          maxLabel="7 分 30 秒"
+          enabled={streamHeartbeatEnabled}
+          canDisable
+          onToggle={(next) => {
+            if (next) {
+              update("streamHeartbeatSec", streamHeartbeatRestoreRef.current);
+            } else {
+              streamHeartbeatRestoreRef.current = form?.streamHeartbeatSec ?? "";
+              update("streamHeartbeatSec", "0");
+            }
+          }}
+          onChangeSec={(next) => update("streamHeartbeatSec", next)}
         />
         <Cell
           title="超长回复自动存盘"
