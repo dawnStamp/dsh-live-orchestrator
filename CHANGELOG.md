@@ -2,6 +2,18 @@
 
 本文档记录 `dsh-live-orchestrator` 每个版本的可见变更。版本号遵循语义化版本规范（Semantic Versioning）。
 
+## [1.0.12] - 2026-12-18
+
+### 新增
+- **任务级管理与防重复执行（`taskId` / `idempotencyKey`）**：新增共享任务服务 `lib/task-service.js`，每轮派发与续聊生成独立 `taskId` 并维护内存任务注册表（上限 200 条），同一会话的新一轮不再覆盖旧任务结果；`dsh_status`、`dsh_cancel`、`wait.mjs --task-id` 与 `codex-notify.mjs` 支持按任务维度查询、等待与精准取消（旧任务已结束时不误停新一轮）。新增 `idempotencyKey`（30 分钟 TTL，冲突返回 `409`，命中返回原任务并标 `DEDUPLICATED: true`），MCP 端缺省自动生成并在端口发现重发时复用；应急兜底重试计入同一任务的 `attempts`（>1 时输出 `ATTEMPTS:`）。
+- **写任务与只读任务统一基线审计，区分工作区已有修改与本轮变更**：新增 `lib/workspace-baseline.js`，派单前对 Git 脏文件采集内容指纹（≤2MB 用 SHA1，超限或超出 500 文件退化为 `size+mtime`），收尾归类为 `added` / `modifiedAgain` / `reverted` / `stagingChanged`，基线未触碰的已有改动仅显示数量不再混入本轮变更；`reverted` 独立输出 `WARNING`；同目录并发写任务标 `uncertain`，可解析结构化编辑路径且未调用不可知工具时未命中文件标 `possible-external`；有基线时 `diffStat` 仅统计本轮变更文件。
+- **离线会话状态恢复与只读全量上下文**：`GET /status` 内存未命中时通过 `resolveAgent` 自动从本地只读恢复历史会话并返回最后一轮状态（标注 `SESSION_SOURCE: restored-offline`，不再 404）；新增 `extractSessionHistory` 只读提取全部轮次的完整提问与回复（过滤 reasoning 与工具明细，兼容压缩事件），超长复用“超长回复自动存盘”落盘并在文本报告标出 `HISTORY_REPORT`；新增 `includeSessionHistoryDefault`（默认开启）配置项，全链路接入 `lib/config-store.js`、能力查询与设置页「超时与报告落盘」；`GET /status` 与 `dsh_status` 支持 `includeHistory` 布尔参数，离线/非活跃会话默认附带 `sessionHistory`，运行中轮询与内存 tracker 查询默认不重复附带。
+
+### 变更
+- **抽取共享任务服务**：`lib/http-routes.js` 仅保留 HTTP 解析与响应分发，将参数解析、权限模式、写锁、基线采集、提示词组装、来源映射与 tracker 启动收口到 `lib/task-service.js`；自动复用来源会话时同步核对 `sourceHost` 与 `cwdKey`，防止跨编排端串用，同时保持旧客户端完全兼容。
+- **修正离线/在线状态查询工具计数范围**：`findLastTurnStartSeq` 定位最后一轮起始序号，避免旧会话历史轮次工具调用混入最后一轮统计。
+- 同步更新 `skill/dsh-live-orchestrator/SKILL.md`、`mcp-server/README.md` 与 `TODO.md`。
+
 ## [1.0.11] - 2026-12-17
 
 ### 修复

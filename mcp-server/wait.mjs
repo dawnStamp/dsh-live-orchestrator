@@ -1,10 +1,10 @@
 /**
- * dsh-executor 后台等待脚本（v1.0.11，零外部依赖，纯 Node.js ESM）
+ * dsh-executor 后台等待脚本（v1.0.12，零外部依赖，纯 Node.js ESM）
  *
  * 以本地长轮询等待 DSH 报告。Antigravity 可使用后台通知，Codex 可用 --codex 独立等待并通知原线程。
  *
  * 用法：
- *   node wait.mjs <sessionId> [maxMinutes | --codex | --after-input <inputId>]
+ *   node wait.mjs <sessionId> [maxMinutes] [--codex | --after-input <inputId>] [--task-id <taskId>]
  */
 
 import {
@@ -15,7 +15,7 @@ import {
   resolveBridgeBaseUrl,
 } from './shared.mjs';
 
-const WAIT_SCRIPT_VERSION = '1.0.11';
+const WAIT_SCRIPT_VERSION = '1.0.12';
 
 /** 单次长轮询窗口（毫秒）：30s 既低频又能在 DSH 结束或弹窗唤醒瞬间立刻返回 */
 const POLL_WAIT_MS = 30_000;
@@ -23,12 +23,39 @@ const POLL_WAIT_MS = 30_000;
 /** 连续连接失败次数上限：防止 DSH 桌面端关闭后脚本变成僵尸进程 */
 const MAX_CONSECUTIVE_ERRORS = 3;
 
-const sessionId = (process.argv[2] || '').trim();
-const maxMinutesArg = Number(process.argv[3] || '30');
+const argv = process.argv.slice(2);
+let sessionId = '';
+let maxMinutesArg = 30;
+let codexMode = false;
+let afterInputId;
+let taskId = '';
+for (let i = 0; i < argv.length; i++) {
+  const arg = argv[i] || '';
+  if (arg === '--codex') {
+    codexMode = true;
+    continue;
+  }
+  if (arg === '--after-input') {
+    afterInputId = (argv[++i] || '').trim() || undefined;
+    continue;
+  }
+  if (arg === '--task-id') {
+    taskId = (argv[++i] || '').trim();
+    continue;
+  }
+  if (!sessionId) {
+    sessionId = arg.trim();
+    continue;
+  }
+  const n = Number(arg);
+  if (Number.isFinite(n) && n > 0) maxMinutesArg = n;
+}
 const maxWaitMs = (Number.isFinite(maxMinutesArg) && maxMinutesArg > 0 ? Math.min(maxMinutesArg, 180) : 30) * 60_000;
 
 if (!sessionId) {
-  console.error(`用法: node wait.mjs <sessionId> [maxMinutes | --codex | --after-input <inputId>] (v${WAIT_SCRIPT_VERSION})`);
+  console.error(
+    `用法: node wait.mjs <sessionId> [maxMinutes] [--codex | --after-input <inputId>] [--task-id <taskId>] (v${WAIT_SCRIPT_VERSION})`,
+  );
   process.exit(2);
 }
 
@@ -38,6 +65,7 @@ async function pollWithUrl(baseUrl, afterInputId) {
   if (token) headers.Authorization = `Bearer ${token}`;
 
   const qs = new URLSearchParams({ sessionId, waitMs: String(POLL_WAIT_MS) });
+  if (taskId) qs.set('taskId', taskId);
   if (afterInputId) qs.set('afterInputId', afterInputId);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), POLL_WAIT_MS + 15_000);
@@ -106,13 +134,12 @@ async function waitForResult(deadline = Infinity, afterInputId) {
 }
 
 async function main() {
-  if (process.argv[3] === '--codex') {
+  if (codexMode) {
     const { startCodexWait, runCodexWait } = await import('./codex-notify.mjs');
-    if (process.send) return runCodexWait(sessionId, waitForResult);
-    return startCodexWait(sessionId);
+    if (process.send) return runCodexWait(sessionId, waitForResult, taskId);
+    return startCodexWait(sessionId, taskId);
   }
 
-  const afterInputId = process.argv[3] === '--after-input' ? process.argv[4] : undefined;
   const res = await waitForResult(Date.now() + maxWaitMs, afterInputId);
   if (res) {
     console.log(formatRunReport(res, { fallbackSessionId: sessionId, mode: 'wait' }));
@@ -122,6 +149,7 @@ async function main() {
     [
       'STATUS: TIMEOUT',
       `SESSION_ID: ${sessionId}`,
+      ...(taskId ? [`TASK_ID: ${taskId}`] : []),
       `【下一步提示】后台等待已超过 ${Math.round(maxWaitMs / 60_000)} 分钟上限，该会话可能仍在 DSH 桌面端运行，请调 dsh_status(sessionId) 或前往 DSH 桌面端查看。`,
     ].join('\n'),
   );

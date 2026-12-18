@@ -1112,6 +1112,7 @@ function fromForm(form, sticky) {
     pendingInputNotifySec: num(form.pendingInputNotifySec, sticky.pendingInputNotifySec ?? PENDING_INPUT_DEFAULT_SEC),
     streamHeartbeatSec: form.streamHeartbeatSec.trim() === "" ? null : num(form.streamHeartbeatSec, sticky.streamHeartbeatSec ?? STREAM_HEARTBEAT_FALLBACK_SEC),
     inlineSummaryLimit: num(form.inlineSummaryLimit, sticky.inlineSummaryLimit),
+    includeSessionHistoryDefault: form.includeSessionHistoryDefault,
     defaultAccessMode: form.defaultAccessMode,
     reportDir: form.reportDir.trim(),
     reportFileNameTemplate: form.reportFileNameTemplate.trim() || DEFAULT_REPORT_TEMPLATE,
@@ -1759,6 +1760,20 @@ function BridgeSettings() {
         value: form.inlineSummaryLimit,
         options: summaryLimitOptions,
         onChange: (next) => update("inlineSummaryLimit", next)
+      }
+    )
+  ), /* @__PURE__ */ import_react3.default.createElement(
+    Cell,
+    {
+      title: "\u72B6\u6001\u67E5\u8BE2\u9644\u5E26\u4F1A\u8BDD\u5168\u91CF\u4E0A\u4E0B\u6587",
+      note: "\u67E5\u8BE2\u79BB\u7EBF\u6216\u975E\u6D3B\u8DC3\u4F1A\u8BDD\u65F6\uFF0C\u9ED8\u8BA4\u8FD4\u56DE\u5168\u90E8\u8F6E\u6B21\u7684\u5B8C\u6574\u63D0\u95EE\u4E0E\u56DE\u590D\uFF08\u8FC7\u6EE4\u601D\u7EF4\u94FE\u4E0E\u5DE5\u5177\u65E5\u5FD7\uFF0C\u8D85\u957F\u590D\u7528\u4E0A\u65B9\u5B58\u76D8\u9608\u503C\u843D\u76D8\uFF09\uFF1B\u8FD0\u884C\u4E2D\u8F6E\u8BE2\u4E0D\u81EA\u52A8\u9644\u5E26"
+    },
+    /* @__PURE__ */ import_react3.default.createElement(
+      Toggle,
+      {
+        checked: form.includeSessionHistoryDefault,
+        onChange: (next) => update("includeSessionHistoryDefault", next),
+        label: "\u72B6\u6001\u67E5\u8BE2\u9644\u5E26\u4F1A\u8BDD\u5168\u91CF\u4E0A\u4E0B\u6587"
       }
     )
   ), /* @__PURE__ */ import_react3.default.createElement(

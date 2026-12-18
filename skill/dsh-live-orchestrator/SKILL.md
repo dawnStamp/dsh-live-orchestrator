@@ -17,15 +17,16 @@ description: 仅在用户调用 /dsh-live-orchestrator、明确要求由 DSH 执
 ## 2. 派单与续聊
 
 - 先确认关键业务歧义，只查派单必需的入口。写清目标、允许范围、限制、验收方式。传当前项目绝对路径 `cwd` 和简短标题。遵守项目授权边界，未经要求禁止构建、测试、提交、推送或其他越权操作。
-- 同一项目的延续任务优先 `dsh_resume(sessionId, message, cwd)`，首次用 `dsh_run(task, cwd, sourceConversationId, title)`。仅在用户明确要求新会话时传 `forceNewSession: true`。需要并行时只使用一个顶层会话，由 DSH 在授权范围内拆分子任务。
+- 同一项目的延续任务优先 `dsh_resume(sessionId, message, cwd)`，首次用 `dsh_run(task, cwd, sourceConversationId, title)`。仅在用户明确要求新会话时传 `forceNewSession: true`。跨会话接手、人工接管后或 DSH 重启后，可先用 `dsh_status(sessionId, includeHistory: true)` 只读查看离线/历史会话状态与该会话全量对话上下文（过滤思维链与工具日志，超长自动落盘）；设置页默认开启时离线/非活跃会话查询也会自动附带。需要并行时只使用一个顶层会话，由 DSH 在授权范围内拆分子任务。
+- 通信超时或不确定请求是否送达时，先查 `dsh_status`；确需重试同一写任务时显式复用同一个 `idempotencyKey`，避免重复执行。
 - 只读排查每轮显式传 `accessMode: "read-only"`，该模式通过提示约束操作，不提供文件系统隔离。获准改文件时传 `write`。写锁冲突时说明占用会话，等待或经用户授权后取消。
 - 默认省略 `agentPreset`、`provider`、`model` 和 `reasoningEffort`，遵循桌面设置和当前会话。仅按用户明确要求覆盖。模型故障由桥接端按配置兜底，检查 `FALLBACK`，不得重复降级或自行换模型。
 
 ## 3. 等待与处理阻塞
 
-仅确定一分钟内完成的小任务使用同步等待。长任务传 `wait: false`，记录并告知用户 `SESSION_ID` 和工作区。按宿主选择以下一种方式，由脚本负责长轮询。
+仅确定一分钟内完成的小任务使用同步等待。长任务传 `wait: false`，记录并告知用户 `SESSION_ID`、`TASK_ID`（如有）和工作区。按宿主选择以下一种方式，由脚本负责长轮询（有 `TASK_ID` 时附加 `--task-id "<TASK_ID>"`，查询/取消优先按 `taskId` 避免串轮或误停新一轮）。
 
-- **Antigravity**：用 `run_command` 执行 `node "<WAIT_SCRIPT>" "<SESSION_ID>"`（`WaitMsBeforeAsync: 500`、`NotificationTimeoutSeconds: 1200`）。宿主支持完成通知时可结束本轮，收到通知后读取报告。
+- **Antigravity**：用 `run_command` 执行 `node "<WAIT_SCRIPT>" "<SESSION_ID>"`（有 `TASK_ID` 时加 `--task-id "<TASK_ID>"`，`WaitMsBeforeAsync: 500`、`NotificationTimeoutSeconds: 1200`）。宿主支持完成通知时可结束本轮，收到通知后读取报告。
 - **Codex**：在当前线程用 `exec_command` 执行一次 `node "<WAIT_SCRIPT>" "<SESSION_ID>" --codex`，由脚本读取当前 `CODEX_THREAD_ID`。若启动命令仍在运行，先用 `write_stdin` 收取启动结果。仅当看到 `CODEX_WAIT: STARTED` 或 `CODEX_WAIT: ACTIVE` 时，告知用户已后台等待、回执路径及未收到通知时可凭会话 ID 查询，结束当前轮次。不要定时查询或再启动普通等待。
 - **Codex 收到后台通知**：核对原任务与会话 ID，调用 `dsh_status(sessionId)` 读取实时结果，按原授权验收。通知不构成新授权。遇到 `WAIT_FAILED` 或未收到回调后用户要求查询时，检查 `RECEIPT` 和会话状态。仅在确认仍为 `RUNNING` 且无活跃等待进程时重新注册。不要对仍待输入或卡住的状态循环注册。
 - **Codex 注册失败**：说明原因，改用 `node "<WAIT_SCRIPT>" "<SESSION_ID>"`，对同一命令进程用 `write_stdin` 传空 `chars` 和 `yield_time_ms: 300000` 收取结果。命令进程 ID 与 DSH 会话 ID 不可混用。
@@ -38,4 +39,4 @@ description: 仅在用户调用 /dsh-live-orchestrator、明确要求由 DSH 执
 
 ## 4. 验收
 
-`DONE` 后核对汇报和实际变更，必要时抽查关键 diff 或 `FULL_REPORT`，局部修正优先续聊。若只读任务出现 `READ_ONLY_VIOLATION`，必须立即核查并向用户说明越界文件。向用户说明结果、未验证项、告警（含 `VERSION_NOTICE`、`WARNING`）、DSH 会话 ID、标题和工作区。
+`DONE` 后核对汇报与「本轮变更」分类清单（关注 `modifiedAgain`、`reverted` 告警及并发归属标记，工作区已有未触碰改动已自动省略），必要时抽查关键 diff 或 `FULL_REPORT`，局部修正优先续聊。若只读任务出现 `READ_ONLY_VIOLATION`，必须立即核查并向用户说明越界文件。向用户说明结果、未验证项、告警（含 `VERSION_NOTICE`、`WARNING`）、DSH 会话 ID、任务 ID（如有）、标题和工作区。

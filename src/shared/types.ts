@@ -37,6 +37,8 @@ export interface BridgeConfig {
   /** LLM 流式增量心跳节流秒数（null=跟随卡死阈值对半，0=关闭，1~1800=手动自定义） */
   streamHeartbeatSec: number | null;
   inlineSummaryLimit: number;
+  /** 状态查询附带会话全量上下文（超长复用超长回复自动存盘） */
+  includeSessionHistoryDefault: boolean;
   defaultAccessMode: AccessMode;
   /** 超长报告目录；空串表示使用默认 ~/.dsh/live-bridge-reports */
   reportDir: string;

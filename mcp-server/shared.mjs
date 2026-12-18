@@ -92,6 +92,28 @@ export function describeFallbackResult(res) {
   return null;
 }
 
+/** 格式化会话全量上下文分段；超长时展示首尾预览并标出落盘报告路径 */
+function formatSessionHistoryLines(sessionHistory) {
+  const lines = [];
+  if (!sessionHistory || typeof sessionHistory !== 'object') return lines;
+  const text = typeof sessionHistory.text === 'string' ? sessionHistory.text.trim() : '';
+  if (text) {
+    const total = Number.isFinite(Number(sessionHistory.totalTurns)) ? Number(sessionHistory.totalTurns) : 0;
+    lines.push('', `--- 会话全量上下文（共 ${total} 轮） ---`, text);
+    if (sessionHistory.offloaded) {
+      if (sessionHistory.reportPath) {
+        lines.push(
+          `HISTORY_REPORT: ${sessionHistory.reportPath}（原文 ${sessionHistory.rawChars ?? '?'} 字符已超长落盘，上方为首尾关键预览）`,
+        );
+      } else {
+        lines.push(`HISTORY_OFFLOADED: 原文 ${sessionHistory.rawChars ?? '?'} 字符已超长处理`);
+      }
+    }
+  }
+  if (sessionHistory.warning) lines.push(`WARNING: ${sessionHistory.warning}`);
+  return lines;
+}
+
 /** 把 DSH 桥返回的执行结果或进度快照格式化成高信息密度、低 Token 占用的中文报告 */
 export function formatRunReport(res, { waitScriptPath = '', fallbackSessionId = '', mode = 'mcp' } = {}) {
   const wsLabel = res.workspace
@@ -107,16 +129,28 @@ export function formatRunReport(res, { waitScriptPath = '', fallbackSessionId = 
           .map(([k, v]) => `${k}×${v}`)
           .join(', ')
       : '无';
+  const turnChanges = res.turnChanges && typeof res.turnChanges === 'object' ? res.turnChanges : null;
+  const turnChangesClassified = Boolean(turnChanges && !turnChanges.baselineUnavailable);
+  const turnChangeFiles =
+    turnChangesClassified && Array.isArray(turnChanges.files) ? turnChanges.files : [];
+  const revertedFiles = turnChangeFiles.filter((file) => file?.category === 'reverted');
 
   const lines = [
     `STATUS: ${res.status}`,
     `SESSION_ID: ${res.sessionId || fallbackSessionId}`,
+    ...(res.sessionSource === 'restored-offline' ? ['SESSION_SOURCE: restored-offline（已从本地历史会话只读恢复）'] : []),
+    ...(res.taskId ? [`TASK_ID: ${res.taskId}`] : []),
+    ...(res.deduplicated ? ['DEDUPLICATED: true'] : []),
+    ...(Number.isInteger(res.attempts) && res.attempts > 1 ? [`ATTEMPTS: ${res.attempts}`] : []),
     ...(res.reusedSession ? ['REUSED_SESSION: 已原地续写原 DSH 会话，保留完整前序上下文'] : []),
     ...(res.title ? [`TITLE: ${res.title}`] : []),
     `DSH_WORKSPACE: ${wsLabel}`,
     `AGENT_PRESET: ${presetLabel} | ACCESS_MODE: ${res.accessMode || 'write'} | MODEL: ${modelLabel}`,
     `ELAPSED: ${((res.elapsedMs || 0) / 1000).toFixed(2)}s | TOOL_CALLS: ${res.toolCallTotal || 0} (${toolsText})`,
   ];
+
+  const sessionHistoryLines = formatSessionHistoryLines(res.sessionHistory);
+  if (sessionHistoryLines.length > 0) lines.push(...sessionHistoryLines);
 
   if (res.status === 'WAITING_INPUT') {
     if (waitScriptPath) lines.push(`WAIT_SCRIPT: ${waitScriptPath}`);
@@ -185,7 +219,14 @@ export function formatRunReport(res, { waitScriptPath = '', fallbackSessionId = 
     lines.push(fallbackLine);
   }
   if (res.warning) {
-    lines.push(`WARNING: ${res.warning}`);
+    let warningText = String(res.warning);
+    if (turnChangesClassified && revertedFiles.length > 0) {
+      warningText = warningText
+        .split(' | ')
+        .filter((part) => !part.startsWith('REVERTED:'))
+        .join(' | ');
+    }
+    if (warningText) lines.push(`WARNING: ${warningText}`);
   }
   if (res.error) {
     lines.push(`ERROR: ${res.error}`);
@@ -249,8 +290,44 @@ export function formatRunReport(res, { waitScriptPath = '', fallbackSessionId = 
     '--- 执行器汇报 ---',
     res.summary || '（未能提取到助手正文摘要，请查看上方 WARNING/VERSION_NOTICE 或前往 DSH 桌面端对应会话核查）',
   );
-  if (res.diffStat) {
-    lines.push('', '--- 工作区变更摘要 ---', res.diffStat);
+  if (turnChangesClassified) {
+    lines.push('', '--- 本轮变更 ---');
+    if (turnChangeFiles.length > 0) {
+      for (const file of turnChangeFiles) {
+        const attr =
+          file?.attribution === 'uncertain'
+            ? ' [归属不确定：同目录存在并发写任务]'
+            : file?.attribution === 'possible-external'
+              ? ' [可能为外部并发修改]'
+              : '';
+        lines.push(`- ${file?.category || 'changed'}: ${file?.path || '?'}${attr}`);
+      }
+    } else if (!(Number(turnChanges.preexistingCount) > 0)) {
+      lines.push('（本轮无变更文件）');
+    }
+    if (revertedFiles.length > 0) {
+      const preview =
+        revertedFiles.slice(0, 6).map((file) => file.path).join(', ') +
+        (revertedFiles.length > 6 ? ` 等 ${revertedFiles.length} 个` : '');
+      lines.push(`WARNING: reverted：基线已有改动在本轮结束后变干净（可能被回滚/丢弃）: ${preview}`);
+    }
+    const preexistingCount = Number(turnChanges.preexistingCount) || 0;
+    if (preexistingCount > 0) {
+      lines.push(`工作区已有未提交改动 ${preexistingCount} 个（本轮未触碰，已省略）`);
+    }
+    if (turnChanges.baselineWarning && !String(res.warning || '').includes(turnChanges.baselineWarning)) {
+      lines.push(`WARNING: ${turnChanges.baselineWarning}`);
+    }
+    if (res.diffStat) {
+      lines.push('', '--- 本轮变更统计 ---', res.diffStat);
+    }
+  } else {
+    if (turnChanges?.baselineWarning && !String(res.warning || '').includes(turnChanges.baselineWarning)) {
+      lines.push(`WARNING: ${turnChanges.baselineWarning}`);
+    }
+    if (res.diffStat) {
+      lines.push('', '--- 工作区变更摘要（未区分本轮） ---', res.diffStat);
+    }
   }
   if (res.status === 'NEED_INPUT') {
     lines.push(

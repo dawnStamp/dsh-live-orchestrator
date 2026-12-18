@@ -18,6 +18,7 @@
  * 注意：MCP stdio 协议下 stdout 严格专用于 JSON-RPC 帧，所有诊断日志只能写到 stderr。
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -33,7 +34,7 @@ import {
 } from './shared.mjs';
 
 const SERVER_NAME = 'dsh-executor';
-const SERVER_VERSION = '1.0.11';
+const SERVER_VERSION = '1.0.12';
 const WAIT_SCRIPT_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'wait.mjs');
 
 /** 桥接端热生效配置的本地回退路径（与 dsh-live-bridge 的 CONFIG_FILE_PATH 对齐） */
@@ -78,6 +79,12 @@ function resolveSourceConversationId(value, host) {
     if (envId) return { id: envId, source: 'codex-env' };
   }
   return { id: '', source: 'none' };
+}
+
+/** 解析幂等键：显式传入优先，否则为单次工具调用生成，端口发现重发复用同一 key */
+function resolveIdempotencyKey(value) {
+  const explicit = typeof value === 'string' ? value.trim() : '';
+  return explicit || `mcp_${crypto.randomUUID()}`;
 }
 
 /** Codex 未显式传 sourceConversationId 时从进程环境推断，给出显式提示避免多线程共享 MCP 串台 */
@@ -135,7 +142,7 @@ async function fetchBridgeOnce(baseUrl, method, endpoint, body, timeoutMs) {
   }
 }
 
-/** 封装对本机 DSH 桌面端实时桥的 HTTP 请求（含动态端口发现与容错重试） */
+/** 封装对本机 DSH 桌面端实时桥的 HTTP 请求（含动态端口发现与容错重试，重发复用同一请求体及幂等键） */
 async function callBridge(method, endpoint, body = undefined, timeoutMs = 620_000) {
   const primaryUrl = resolveBridgeBaseUrl();
   try {
@@ -292,13 +299,17 @@ const reasoningEffortSchema = {
 const TOOLS = [
   {
     name: 'dsh_status',
-    description: '查询桥状态/能力；或传 sessionId 查询任务进度与最终结果（支持 waitMs 长轮询）。',
+    description: '查询桥状态/能力；或按 sessionId / taskId 查询任务进度与最终结果（支持 waitMs 长轮询）。',
     inputSchema: {
       type: 'object',
       properties: {
         sessionId: {
           type: 'string',
           description: '要查询进度或结果的 DSH 会话 ID；省略则查询桥状态/能力。',
+        },
+        taskId: {
+          type: 'string',
+          description: '可选任务 ID；与 sessionId 同传时须一致。',
         },
         sourceConversationId: {
           type: 'string',
@@ -327,7 +338,11 @@ const TOOLS = [
         },
         waitMs: {
           type: 'number',
-          description: '仅 sessionId：最长等待毫秒数（0–60000）。',
+          description: '查询任务时：最长等待毫秒数（0–60000）。',
+        },
+        includeHistory: {
+          type: 'boolean',
+          description: '是否只读附带该会话全量对话上下文，过滤思维链与工具日志，超长自动落盘；缺省按设置页开关。',
         },
       },
       additionalProperties: false,
@@ -342,6 +357,10 @@ const TOOLS = [
         task: {
           type: 'string',
           description: '任务单：目标、范围、约束与验收方式。',
+        },
+        idempotencyKey: {
+          type: 'string',
+          description: '可选幂等键；缺省自动生成，重试同一派单不重复执行。',
         },
         cwd: {
           type: 'string',
@@ -424,6 +443,10 @@ const TOOLS = [
           type: 'string',
           description: '补充说明、问题回答或修改指令。',
         },
+        idempotencyKey: {
+          type: 'string',
+          description: '可选幂等键；缺省自动生成，重试同一续聊不重复执行。',
+        },
         cwd: {
           type: 'string',
           description: '可选项目路径（写锁校验与 diff 统计）。',
@@ -493,7 +516,7 @@ const TOOLS = [
   },
   {
     name: 'dsh_cancel',
-    description: '取消运行中的 DSH 会话轮次并释放同目录写锁。',
+    description: '取消运行中的 DSH 会话轮次或指定任务并释放同目录写锁。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -501,8 +524,11 @@ const TOOLS = [
           type: 'string',
           description: '要取消的 DSH 会话 ID。',
         },
+        taskId: {
+          type: 'string',
+          description: '可选任务 ID；仅取消该任务，不误取消新一轮。',
+        },
       },
-      required: ['sessionId'],
       additionalProperties: false,
     },
   },
@@ -536,12 +562,19 @@ function describeFallbackConfig(health) {
 /** 路由并执行单个 MCP 工具调用 */
 async function handleToolCall(toolName, args = {}) {
   if (toolName === 'dsh_status') {
-    // 若传入 sessionId，查单个任务的实时进度或最终结果
-    if (typeof args.sessionId === 'string' && args.sessionId.trim()) {
-      const sid = args.sessionId.trim();
+    // 若传入 sessionId 或 taskId，查单个任务/会话的实时进度或最终结果
+    const querySessionId = typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
+    const queryTaskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
+    if (querySessionId || queryTaskId) {
       const waitMs =
         Number.isFinite(args.waitMs) && args.waitMs > 0 ? Math.min(Math.round(args.waitMs), 60_000) : 0;
-      const qs = new URLSearchParams({ sessionId: sid, ...(waitMs > 0 ? { waitMs: String(waitMs) } : {}) });
+      const qs = new URLSearchParams();
+      if (querySessionId) qs.set('sessionId', querySessionId);
+      if (queryTaskId) qs.set('taskId', queryTaskId);
+      if (waitMs > 0) qs.set('waitMs', String(waitMs));
+      if (typeof args.includeHistory === 'boolean') {
+        qs.set('includeHistory', args.includeHistory ? 'true' : 'false');
+      }
       const res = await callBridge('GET', `/status?${qs.toString()}`, undefined, waitMs + 15_000);
       return { text: formatRunReport(res), isError: res.status === 'ERROR' };
     }
@@ -678,6 +711,11 @@ async function handleToolCall(toolName, args = {}) {
       ? cfg.pendingInputNotifySec
       : health.pendingInputNotifySec ?? 10;
     const pendingInputLabel = pendingInputSec > 0 ? `${pendingInputSec}s` : '关闭（沿用卡死阈值）';
+    const includeSessionHistoryDefault =
+      (Object.prototype.hasOwnProperty.call(cfg, 'includeSessionHistoryDefault')
+        ? cfg.includeSessionHistoryDefault
+        : health.includeSessionHistoryDefault) !== false;
+    const includeSessionHistoryLabel = includeSessionHistoryDefault ? '开启' : '关闭';
     const streamHeartbeatSec = Number.isFinite(health.streamHeartbeatSec) ? health.streamHeartbeatSec : null;
     const streamHeartbeatLabel =
       streamHeartbeatSec === null
@@ -730,6 +768,7 @@ async function handleToolCall(toolName, args = {}) {
       `默认外包 Preset: ${cfg.defaultAgentPreset || health.defaultAgentPreset || 'standard'} | 默认访问模式: ${cfg.defaultAccessMode || 'write'} | 运行中任务数: ${health.activeTasks ?? 0}`,
       `会话自动复用: ${reuseLabel} | 来源标识: ${sourceHost} | 来源会话: ${convSourceLabel} | 自动创建工作区: ${cfg.autoCreateWorkspace === true ? '开启' : '关闭'}`,
       `设置页同步等待上限: ${timeoutSec}s | 待审批快速唤醒: ${pendingInputLabel} | 卡死熔断阈值: ${stallSec}s | 超长落盘阈值: ${cfg.inlineSummaryLimit ?? health.inlineSummaryLimit ?? 8000} 字符`,
+      `离线/历史查询附带全量上下文: ${includeSessionHistoryLabel}`,
       `流式保活心跳: ${streamHeartbeatLabel} | 流式监听状态: ${streamListenerLabel}`,
       `客户端/宿主超时: 宿主天花板 ${hostCeilingLabel} | ${clientTimeoutLabel}`,
       `桌面端默认执行模型: ${def}`,
@@ -781,6 +820,7 @@ async function handleToolCall(toolName, args = {}) {
   if (toolName === 'dsh_run') {
     const enforce = args.enforceProtocol !== false;
     const wait = args.wait !== false;
+    const idempotencyKey = resolveIdempotencyKey(args.idempotencyKey);
     const accessMode = args.accessMode === 'read-only' ? 'read-only' : args.accessMode === 'write' ? 'write' : undefined;
     const sourceHost = resolveOrchestratorHost(args.sourceHost);
     const convResolved = resolveSourceConversationId(args.sourceConversationId, sourceHost);
@@ -799,6 +839,7 @@ async function handleToolCall(toolName, args = {}) {
       '/run',
       {
         task: finalTask,
+        idempotencyKey,
         cwd: args.cwd,
         sourceConversationId,
         sourceHost,
@@ -830,6 +871,7 @@ async function handleToolCall(toolName, args = {}) {
   if (toolName === 'dsh_resume') {
     const wait = args.wait !== false;
     const sourceHost = resolveOrchestratorHost();
+    const idempotencyKey = resolveIdempotencyKey(args.idempotencyKey);
     const accessMode = args.accessMode === 'read-only' ? 'read-only' : args.accessMode === 'write' ? 'write' : undefined;
     const finalMessage = withAccessProtocol(args.message, accessMode);
     // 同步等待上限动态联动：与 dsh_run 同一套解析（显式 > /health > 本地配置 > 600s）
@@ -843,6 +885,8 @@ async function handleToolCall(toolName, args = {}) {
         sessionId: args.sessionId,
         message: finalMessage,
         cwd: args.cwd,
+        sourceHost,
+        idempotencyKey,
         ...(accessMode ? { accessMode } : {}),
         provider: args.provider,
         model: args.model,
@@ -873,9 +917,18 @@ async function handleToolCall(toolName, args = {}) {
   }
 
   if (toolName === 'dsh_cancel') {
-    const res = await callBridge('POST', '/cancel', { sessionId: args.sessionId }, 10_000);
+    const sessionId = typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
+    const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
+    if (!sessionId && !taskId) throw new Error('缺少 sessionId 或 taskId');
+    const res = await callBridge(
+      'POST',
+      '/cancel',
+      { ...(sessionId ? { sessionId } : {}), ...(taskId ? { taskId } : {}) },
+      10_000,
+    );
     const notice = res.versionNotice ? `\nVERSION_NOTICE: ${res.versionNotice}` : '';
-    return { text: `已发送取消指令给会话 ${res.sessionId}。${notice}`, isError: false };
+    const taskLabel = res.taskId ? `（TASK_ID: ${res.taskId}）` : '';
+    return { text: `已发送取消指令给会话 ${res.sessionId}${taskLabel}。${notice}`, isError: false };
   }
 
   throw new Error(`未知工具: ${toolName}`);

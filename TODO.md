@@ -4,10 +4,6 @@
 
 ## 近期重点
 
-- [ ] **区分工作区已有修改与本轮变更**。在 `v1.0.7` 只读基线审计的基础上扩展到写任务，覆盖已暂存、未暂存、未跟踪文件及同一文件二次修改；并发变更无法归属时明确标记，便于在脏工作区下快速验收本轮改动。
-- [ ] **读取指定会话历史上下文与离线会话状态**。提供只读能力（新增工具或扩展 `dsh_status`），通过 `resolveAgent` 支持读取未常驻内存的历史/离线会话，并从事件流返回最近 N 轮用户提问与助手回复摘要，方便编排端先读上下文再对任意 `sessionId` 原地 `dsh_resume` 续写。
-- [ ] **提取共享任务服务**。从 `http-routes.js` 提取派单、续聊、状态与取消逻辑，统一管理执行参数、权限、写锁、重试与报告，避免多个入口重复追加提示词；作为引入 `taskId` 与后续多入口共用的基础层（建议与「区分会话和任务」合并推进）。
-- [ ] **区分会话和任务，避免重复执行**。保留 `sourceConversationId` 和 `sessionId`，每轮派单生成 `taskId`，按任务查询、等待、取消和保存报告。用 `idempotencyKey` 识别通信重试，返回原任务，模型兜底另记尝试次数。旧客户端仍可按会话查询最近一轮。关联时核对宿主（`sourceHost`）和工作区，避免跨端串用。
 - [ ] **自动化契约测试（零依赖 `node --test`）**。优先覆盖 `session-manager`、`turn-executor`、`/health` 鉴权、报告基线审计与前端 `ModelPicker` 徽标解析等纯逻辑及 DSH 0.2.2 / 0.3.0+ 契约兼容并接入 CI。
 - [ ] **DSH 内部编排（DSH 调用 DSH）**。用户在 DSH 内启用技能后，由主会话的强力模型拆解任务，委派给 DSH 内的快速模型执行，再由主会话验收结果。重点设计父子会话关联、模型选择、同目录写锁防自死锁，以及递归派单熔断机制。
 - [ ] **无需打开 DSH 桌面端即可执行任务（待 DSH 0.3.0 稳定后验证）**。将官方 `sdk-preset` 的可行性验证提前，功能实现待验证后决定。桌面在线优先复用现有 Bridge，确认离线且用户已启用无界面模式时再按需启动 SDK。通信超时不自动跨执行端重发。保留按需静默启动桌面端的备选方案。
@@ -38,6 +34,9 @@
 
 ## 已完成
 
+- [x] **提取共享任务服务并区分会话与任务，避免重复执行**。新增 `lib/task-service.js` 统一管理 `/run`、`/resume`、`/status`、`/cancel` 的参数解析、写锁、基线挂点、提示词组装、来源映射与报告参数；每轮任务生成独立 `taskId` 并维护内存任务注册表，支持按 `taskId` 查询、长轮询等待（`wait.mjs --task-id`）与精准取消；引入 `idempotencyKey`（含冲突 409 检测与 MCP 自动生成复用）防重试重复执行；兜底模型重试记入同任务 `attempts`；自动复用会话时核对 `sourceHost` 与 `cwdKey` 避免跨端串用，同时保持旧客户端兼容。
+- [x] **区分工作区已有修改与本轮变更**。新增 `lib/workspace-baseline.js`，写任务与只读任务派单前均采集 Git 脏文件基线（≤2MB 小文件 SHA1，超限或超数量退化为 size+mtime），收尾归类为 `added` / `modifiedAgain` / `reverted` / `stagingChanged`，基线未触碰文件仅输出数量；`reverted` 独立告警；同目录并发写任务标 `uncertain`，可解析结构化编辑路径时未命中文件标 `possible-external`；有基线时 `diffStat` 仅统计本轮变更文件。
+- [x] **读取指定会话全量上下文与离线会话状态**。`GET /status` 在内存未命中时通过 `dshAdapter.resolveAgent` 只读恢复离线历史会话并返回最后一轮状态（标注 `sessionSource: 'restored-offline'`，不再 404）；新增 `extractSessionHistory` 只读提取全部轮次的完整提问与回复（过滤 reasoning 与工具明细，兼容压缩事件），超长复用“超长回复自动存盘”落盘；新增 `includeSessionHistoryDefault`（默认开启）配置与 `dsh_status(sessionId, includeHistory)` 布尔参数，离线/非活跃查询默认附带 `sessionHistory`，运行中轮询或内存 tracker 查询默认不重复附带。
 - [x] **【需紧急处理】修复长思维链/流式输出期间误报 `STALLED` 卡死熔断（高影响）**。
   - **问题影响**：在 `reasoningEffort: high` 或单步生成长思考/长代码时，单次 LLM 请求耗时极易超过默认 `defaultStallTimeoutSec = 180s`（3 分钟）。此时 DSH 桌面端实际仍在持续流式输出，但插件会稳定误判为 `STATUS: STALLED`，导致 `wait.mjs` 提前中断等待、编排端误报任务卡死并打断协作流（容易诱发用户误操作取消仍在正常运行的写任务）。
   - **根因定位**：`lib/turn-executor.js`（`refreshTrackerActivity`，L226-L295）每 5 秒轮询活跃度时，**仅监测三类已落盘/离散状态**：主会话事件序号 `agent.session.seq`、子代理树状态/序号、后台命令 Job 输出字节数；**未监听 LLM 流式 chunk / reasoning delta 增量事件**。而在 DSH 中，单步流式推理/生成必须等到整条 `assistant/message` 结束后才会落盘并递增 `session.seq`，流式生成超过 180s 即触发 L341-L353 置 `stalled = true`，`mcp-server/wait.mjs`（L92）收到非 `RUNNING` 后直接退出。

@@ -123,6 +123,7 @@ function fromForm(form: FormValue, sticky: BridgeConfig): BridgeConfig {
         ? null
         : num(form.streamHeartbeatSec, sticky.streamHeartbeatSec ?? STREAM_HEARTBEAT_FALLBACK_SEC),
     inlineSummaryLimit: num(form.inlineSummaryLimit, sticky.inlineSummaryLimit),
+    includeSessionHistoryDefault: form.includeSessionHistoryDefault,
     defaultAccessMode: form.defaultAccessMode,
     reportDir: form.reportDir.trim(),
     reportFileNameTemplate: form.reportFileNameTemplate.trim() || DEFAULT_REPORT_TEMPLATE,
@@ -1010,6 +1011,16 @@ export function BridgeSettings() {
             value={form.inlineSummaryLimit}
             options={summaryLimitOptions}
             onChange={(next) => update("inlineSummaryLimit", next)}
+          />
+        </Cell>
+        <Cell
+          title="状态查询附带会话全量上下文"
+          note="查询离线或非活跃会话时，默认返回全部轮次的完整提问与回复（过滤思维链与工具日志，超长复用上方存盘阈值落盘）；运行中轮询不自动附带"
+        >
+          <Toggle
+            checked={form.includeSessionHistoryDefault}
+            onChange={(next) => update("includeSessionHistoryDefault", next)}
+            label="状态查询附带会话全量上下文"
           />
         </Cell>
         <Cell

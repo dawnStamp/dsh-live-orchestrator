@@ -10,10 +10,13 @@ const isDesktop = Boolean(desktopCli) ||
 const thread = process.env.CODEX_THREAD_ID?.trim();
 const cliOptions = { windowsHide: true, encoding: 'utf8', timeout: 15_000, cwd: DSH_HOME_PATH };
 
-export function startCodexWait(sessionId) {
+export function startCodexWait(sessionId, taskId = '') {
   if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(thread || '') ||
       !/^[\w-]{1,160}$/.test(sessionId)) {
     throw new Error('缺少有效的 CODEX_THREAD_ID 或 DSH 会话 ID');
+  }
+  if (taskId && !/^[\w-]{1,160}$/.test(taskId)) {
+    throw new Error('任务 ID 格式无效');
   }
   const dir = path.join(DSH_HOME_PATH, 'codex-wait');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -43,9 +46,13 @@ export function startCodexWait(sessionId) {
 
   // 独立进程不占用宿主的输出管道，收到就绪消息后才结束派单轮次。
   return new Promise((resolve, reject) => {
-    const child = fork(new URL('./wait.mjs', import.meta.url), [sessionId, '--codex'], {
-      detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-    });
+    const child = fork(
+      new URL('./wait.mjs', import.meta.url),
+      [sessionId, ...(taskId ? ['--task-id', taskId] : []), '--codex'],
+      {
+        detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      },
+    );
     const timer = setTimeout(() => {
       child.kill();
       failed();
@@ -71,11 +78,11 @@ export function startCodexWait(sessionId) {
   });
 }
 
-export function runCodexWait(sessionId, poll) {
+export function runCodexWait(sessionId, poll, taskId = '') {
   process.once('message', async ({ receipt }) => {
     const lock = receipt + '.pid';
     const record = (state, status, details = {}) => writeFileSync(receipt, JSON.stringify({
-      state, status, sessionId, pid: process.pid, updatedAt: new Date().toISOString(), ...details,
+      state, status, sessionId, ...(taskId ? { taskId } : {}), pid: process.pid, updatedAt: new Date().toISOString(), ...details,
     }) + '\n', { mode: 0o600 });
     writeFileSync(lock, String(process.pid));
     record('WAITING', 'RUNNING');
@@ -87,7 +94,8 @@ export function runCodexWait(sessionId, poll) {
         let inputId;
         try {
           const result = await poll(Infinity, afterInputId);
-          if (result.sessionId === sessionId && (!result.sourceConversationId || result.sourceConversationId === thread)
+          const taskMatches = !taskId || result.taskId === taskId;
+          if (result.sessionId === sessionId && taskMatches && (!result.sourceConversationId || result.sourceConversationId === thread)
               && ['DONE', 'ERROR', 'CANCELLED', 'STALLED', 'NEED_INPUT', 'WAITING_INPUT'].includes(result.status)) {
             status = result.status;
             if (status === 'WAITING_INPUT') inputId = result.inputId;
