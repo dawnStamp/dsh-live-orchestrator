@@ -35,11 +35,12 @@
 
 The minimum DSH version is `0.2.2-rc.2`, with no upper limit. The plugin selects APIs by availability. The table documents previously reviewed releases. The desktop baseline in `dsh_status` is for diagnostics only. Future API changes may still require a plugin update.
 
-| DSH version | Settings authorization | Model catalog |
-| --- | --- | --- |
-| `0.2.2-rc.2` through `rc.5` | `connection.requestRejection` | `sessionController.modelCatalog` |
-| `0.2.3-alpha.1` through `alpha.3` | Host authentication and owner check | `sessionController.modelCatalog` |
-| `0.2.3-alpha.4`, `0.3.0-alpha.1`, `0.3.0-rc.1`, `0.3.0-rc.2` | Host authentication and owner check | `modelController.catalog` |
+| DSH version | Settings authorization | Model catalog | Workspace directories |
+| --- | --- | --- | --- |
+| `0.2.2-rc.2` through `rc.5` | `connection.requestRejection` | `sessionController.modelCatalog` | `workspace.path` |
+| `0.2.3-alpha.1` through `alpha.3` | Host authentication and owner check | `sessionController.modelCatalog` | `workspace.path` |
+| `0.2.3-alpha.4`, `0.3.0-alpha.1`, `0.3.0-rc.1` through `rc.5` | Host authentication and owner check | `modelController.catalog` | `workspace.path` |
+| `0.4.0-alpha.1` | Host authentication and owner check | `modelController.catalog` | `workspaceRegistry.environments` (fallback to `workspace.path` on older hosts) |
 
 ### 1. Install into DeepSeek Harness
 

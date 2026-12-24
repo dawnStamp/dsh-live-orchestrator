@@ -117,7 +117,7 @@ function formatSessionHistoryLines(sessionHistory) {
 /** 把 DSH 桥返回的执行结果或进度快照格式化成高信息密度、低 Token 占用的中文报告 */
 export function formatRunReport(res, { waitScriptPath = '', fallbackSessionId = '', mode = 'mcp' } = {}) {
   const wsLabel = res.workspace
-    ? `${res.workspace.title} (${res.workspace.path})`
+    ? `${res.workspace.title} (${res.workspace.path || res.cwd || '未知目录'})`
     : `未匹配已建工作区（cwd=${res.cwd || '未知'}）`;
   const modelLabel = res.model
     ? `${res.model.provider}/${res.model.model}${res.model.reasoningEffort ? ` (${res.model.reasoningEffort})` : ''}`

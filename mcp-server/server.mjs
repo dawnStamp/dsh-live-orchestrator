@@ -34,7 +34,7 @@ import {
 } from './shared.mjs';
 
 const SERVER_NAME = 'dsh-executor';
-const SERVER_VERSION = '1.0.12';
+const SERVER_VERSION = '1.0.13';
 const WAIT_SCRIPT_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'wait.mjs');
 
 /** 桥接端热生效配置的本地回退路径（与 dsh-live-bridge 的 CONFIG_FILE_PATH 对齐） */
@@ -656,7 +656,12 @@ async function handleToolCall(toolName, args = {}) {
       modelsText = `（获取模型目录失败: ${health.modelsError || modelsError}）`;
     }
 
-    const wsText = (health.workspaces || []).map((w) => `- ${w.title}: ${w.path} [${w.id}]`).join('\n');
+    const wsText = (health.workspaces || [])
+      .map((w) => {
+        const extraDirs = Array.isArray(w.paths) && w.paths.length > 1 ? ` (+${w.paths.length - 1} 目录)` : '';
+        return `- ${w.title}: ${w.path || '未知目录'}${extraDirs} [${w.id}]`;
+      })
+      .join('\n');
     const locksText = (health.cwdLocks || [])
       .map(
         (l) =>
@@ -664,7 +669,10 @@ async function handleToolCall(toolName, args = {}) {
       )
       .join('\n');
     const mcpText = (health.mcpServers || [])
-      .map((m) => `- ${m.name} (${m.transport || 'unknown'}${m.source === 'config+runtime' ? ', 已激活' : ''})`)
+      .map((m) => {
+        const activated = typeof m.source === 'string' && m.source.includes('runtime') && m.source !== 'runtime';
+        return `- ${m.name} (${m.transport || 'unknown'}${activated ? ', 已激活' : ''})`;
+      })
       .join('\n');
     const rawSkills = Array.isArray(health.skills) ? health.skills : [];
     const customSkillLines = rawSkills

@@ -11,11 +11,12 @@ import type {
 } from "../shared/types.ts";
 
 /**
- * DSH 内置四预设的展示名（与 DSH 客户端 i18n 及后端 BUILTIN_AGENT_PRESETS 一致）。
- * 预设声明本身不带 name，这里既用于和后端实时列表去重合并，也用于后端读取失败时兜底。
+ * DSH 内置五预设的展示名（与 DSH 客户端 i18n 及后端 BUILTIN_AGENT_PRESETS 一致）。
+ * 预设声明本身不带 name，这里用于补全展示名及后端读取失败时兜底。
  */
 const BUILTIN_PRESETS = {
   standard: { name: "标准模式", description: "处理代码、文件和资料，适合大多数任务。" },
+  chat: { name: "聊天模式", description: "接近 DeepSeek 网页端的对话体验，仅按需联网搜索，不读写本地文件或执行命令。" },
   ptc: { name: "PTC 模式", description: "包含标准模式的全部能力，更适合批量调用工具并汇总结果的任务。" },
   minimal: { name: "极简模式", description: "仅终端与图片读取工具，支持上下文压缩，适合对比基础表现。" },
   cordis: { name: "创造模式", description: "在标准能力之上增加运行时检查，用于创建插件与专属预设。" },
@@ -451,17 +452,21 @@ export function BridgeSettings() {
     : form?.streamHeartbeatSec ?? "";
 
   /**
-   * 预设下拉选项：以 DSH 实时列表为准，与内置四预设按 id 去重合并（实时名优先），
-   * 并保留配置里的自定义 preset ID，避免切换时丢失既有取值。
+   * 预设下拉选项：宿主返回实时列表时以实时列表为准（避免旧版 DSH 出现宿主不存在的预设），
+   * 仅在列表为空时回退内置五预设，并保留配置里的自定义 preset ID。
    */
   const presetOptionRows = useMemo(() => {
     const rows = new Map<string, { id: string; label: string }>();
-    for (const [id, meta] of Object.entries(BUILTIN_PRESETS)) {
-      rows.set(id, { id, label: meta.name });
-    }
-    for (const preset of state?.presets ?? []) {
-      const builtin = BUILTIN_PRESETS[preset.id as keyof typeof BUILTIN_PRESETS];
-      rows.set(preset.id, { id: preset.id, label: preset.name || builtin?.name || preset.id });
+    const livePresets = state?.presets ?? [];
+    if (livePresets.length > 0) {
+      for (const preset of livePresets) {
+        const builtin = BUILTIN_PRESETS[preset.id as keyof typeof BUILTIN_PRESETS];
+        rows.set(preset.id, { id: preset.id, label: preset.name || builtin?.name || preset.id });
+      }
+    } else {
+      for (const [id, meta] of Object.entries(BUILTIN_PRESETS)) {
+        rows.set(id, { id, label: meta.name });
+      }
     }
     const current = form?.defaultAgentPreset?.trim();
     if (current && !rows.has(current)) rows.set(current, { id: current, label: "自定义预设" });

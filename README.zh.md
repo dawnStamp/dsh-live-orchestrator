@@ -35,11 +35,12 @@
 
 最低支持 DSH `0.2.2-rc.2`，不设版本上限。插件按宿主提供的接口选择适配方式。下表记录已核对的历史版本，`dsh_status` 显示的实机基线仅供诊断。后续版本若变更接口，仍可能需要更新插件。
 
-| DSH 版本 | 设置页鉴权 | 模型目录 |
-| --- | --- | --- |
-| `0.2.2-rc.2` 至 `rc.5` | `connection.requestRejection` | `sessionController.modelCatalog` |
-| `0.2.3-alpha.1` 至 `alpha.3` | 宿主认证并校验所有者身份 | `sessionController.modelCatalog` |
-| `0.2.3-alpha.4`、`0.3.0-alpha.1`、`0.3.0-rc.1`、`0.3.0-rc.2` | 宿主认证并校验所有者身份 | `modelController.catalog` |
+| DSH 版本 | 设置页鉴权 | 模型目录 | 工作区目录 |
+| --- | --- | --- | --- |
+| `0.2.2-rc.2` 至 `rc.5` | `connection.requestRejection` | `sessionController.modelCatalog` | `workspace.path` |
+| `0.2.3-alpha.1` 至 `alpha.3` | 宿主认证并校验所有者身份 | `sessionController.modelCatalog` | `workspace.path` |
+| `0.2.3-alpha.4`、`0.3.0-alpha.1`、`0.3.0-rc.1` 至 `rc.5` | 宿主认证并校验所有者身份 | `modelController.catalog` | `workspace.path` |
+| `0.4.0-alpha.1` | 宿主认证并校验所有者身份 | `modelController.catalog` | `workspaceRegistry.environments`（旧版自动回退 `workspace.path`） |
 
 ### 1. 安装插件到 DeepSeek Harness
 

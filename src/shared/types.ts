@@ -112,7 +112,7 @@ export interface AgentPresetRow {
   description?: string | null;
   /** 声明顺序，用于下拉框排序 */
   order?: number | null;
-  /** 是否属于 DSH 内置四预设之一 */
+  /** 是否属于 DSH 内置预设之一 */
   builtin?: boolean;
   broken?: string;
 }
@@ -193,7 +193,7 @@ export interface UiState {
     examplePath?: string;
   };
   convMap: { path: string; count: number };
-  workspaces: Array<{ id: string; title: string; path: string }>;
+  workspaces: Array<{ id: string; title: string; path: string | null; paths?: string[] }>;
 }
 
 export interface ConfigPayload {

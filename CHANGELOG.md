@@ -2,6 +2,19 @@
 
 本文档记录 `dsh-live-orchestrator` 每个版本的可见变更。版本号遵循语义化版本规范（Semantic Versioning）。
 
+## [1.0.13] - 2026-12-24
+
+### 修复
+- **适配 DSH `0.4.0-alpha.1` 移除 `Workspace.path` 的破坏性变更并保持向下兼容**：新增 `readWorkspaceDirectories` / `toWorkspaceSummary` 优先经 `ctx.workspaceRegistry.environments`（`mainDirectory` / `get().resources`）读取工作区主目录与多目录列表，在无 `environments` 的 `0.2.2 ~ 0.3.x` 宿主自动回退 `ws.path`；同步更新 `resolveWorkspaceForCwd`（主目录优先、附加目录兜底）、`listWorkspaces`、`filterWorkspacesByCwd`、`turn-executor`、`task-service`、`mcp-server/server.mjs` 与 `mcp-server/shared.mjs`，修复 `dsh_status` 工作区路径显示为 `undefined` 及按 `cwd` 过滤匹配 0 条的问题。
+
+### 新增
+- **补齐内置 `chat`（聊天模式）预设**：`lib/dsh-adapter.js` 与设置页 `BUILTIN_PRESETS` 补充第 5 个内置模式 `chat` 并校准顺序为 `standard` / `chat` / `ptc` / `minimal` / `cordis`；设置页宿主返回实时预设列表时仅按实时列表渲染，避免旧版 DSH 出现宿主不存在的选项。
+- **支持新版 `ctx.mcpManager` MCP 发现**：`discoverConfiguredMcpServers()` 补充读取 `ctx.mcpManager.list()`（仅非敏感元信息，自动跳过 `configured === false` 与 `disabled` 条目），并兼容 `manager+runtime` / `config+manager+runtime` 来源合并；`dsh_status` 同步展示 `, 已激活` 状态。
+- **CUA 工具归因防范**：在 `OPAQUE_TARGET_TOOL_NAMES` 中新增 `cua_run_code`，避免 CUA 操作触发的文件修改被误归因。
+
+### 文档
+- 更新 `README.md` 与 `README.zh.md` 的 DSH 版本兼容表，增加「工作区目录」列，补录 `0.3.0-rc.1 ~ rc.5` 与 `0.4.0-alpha.1` 适配说明。
+
 ## [1.0.12] - 2026-12-18
 
 ### 新增

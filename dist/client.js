@@ -1043,6 +1043,7 @@ function ModelPicker(props) {
 // src/client/SettingsSection.tsx
 var BUILTIN_PRESETS = {
   standard: { name: "\u6807\u51C6\u6A21\u5F0F", description: "\u5904\u7406\u4EE3\u7801\u3001\u6587\u4EF6\u548C\u8D44\u6599\uFF0C\u9002\u5408\u5927\u591A\u6570\u4EFB\u52A1\u3002" },
+  chat: { name: "\u804A\u5929\u6A21\u5F0F", description: "\u63A5\u8FD1 DeepSeek \u7F51\u9875\u7AEF\u7684\u5BF9\u8BDD\u4F53\u9A8C\uFF0C\u4EC5\u6309\u9700\u8054\u7F51\u641C\u7D22\uFF0C\u4E0D\u8BFB\u5199\u672C\u5730\u6587\u4EF6\u6216\u6267\u884C\u547D\u4EE4\u3002" },
   ptc: { name: "PTC \u6A21\u5F0F", description: "\u5305\u542B\u6807\u51C6\u6A21\u5F0F\u7684\u5168\u90E8\u80FD\u529B\uFF0C\u66F4\u9002\u5408\u6279\u91CF\u8C03\u7528\u5DE5\u5177\u5E76\u6C47\u603B\u7ED3\u679C\u7684\u4EFB\u52A1\u3002" },
   minimal: { name: "\u6781\u7B80\u6A21\u5F0F", description: "\u4EC5\u7EC8\u7AEF\u4E0E\u56FE\u7247\u8BFB\u53D6\u5DE5\u5177\uFF0C\u652F\u6301\u4E0A\u4E0B\u6587\u538B\u7F29\uFF0C\u9002\u5408\u5BF9\u6BD4\u57FA\u7840\u8868\u73B0\u3002" },
   cordis: { name: "\u521B\u9020\u6A21\u5F0F", description: "\u5728\u6807\u51C6\u80FD\u529B\u4E4B\u4E0A\u589E\u52A0\u8FD0\u884C\u65F6\u68C0\u67E5\uFF0C\u7528\u4E8E\u521B\u5EFA\u63D2\u4EF6\u4E0E\u4E13\u5C5E\u9884\u8BBE\u3002" }
@@ -1326,12 +1327,16 @@ function BridgeSettings() {
   const streamHeartbeatSliderValue = streamHeartbeatAuto ? String(effectiveStreamHeartbeatSec) : form?.streamHeartbeatSec ?? "";
   const presetOptionRows = (0, import_react3.useMemo)(() => {
     const rows = /* @__PURE__ */ new Map();
-    for (const [id, meta] of Object.entries(BUILTIN_PRESETS)) {
-      rows.set(id, { id, label: meta.name });
-    }
-    for (const preset of state?.presets ?? []) {
-      const builtin = BUILTIN_PRESETS[preset.id];
-      rows.set(preset.id, { id: preset.id, label: preset.name || builtin?.name || preset.id });
+    const livePresets = state?.presets ?? [];
+    if (livePresets.length > 0) {
+      for (const preset of livePresets) {
+        const builtin = BUILTIN_PRESETS[preset.id];
+        rows.set(preset.id, { id: preset.id, label: preset.name || builtin?.name || preset.id });
+      }
+    } else {
+      for (const [id, meta] of Object.entries(BUILTIN_PRESETS)) {
+        rows.set(id, { id, label: meta.name });
+      }
     }
     const current = form?.defaultAgentPreset?.trim();
     if (current && !rows.has(current)) rows.set(current, { id: current, label: "\u81EA\u5B9A\u4E49\u9884\u8BBE" });
