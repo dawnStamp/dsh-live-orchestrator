@@ -24,6 +24,8 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { withAccessProtocol } from '../lib/access-protocol.js';
+import { createBridgeRouter, resolveHeadlessMode } from './bridge-router.mjs';
+import { createSdkHeadlessRunner, launchDesktopSilent } from './sdk-runner.mjs';
 import {
   DSH_HOME_PATH,
   formatRunReport as formatSharedRunReport,
@@ -34,7 +36,7 @@ import {
 } from './shared.mjs';
 
 const SERVER_NAME = 'dsh-executor';
-const SERVER_VERSION = '1.0.13';
+const SERVER_VERSION = '1.1.0';
 const WAIT_SCRIPT_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'wait.mjs');
 
 /** 桥接端热生效配置的本地回退路径（与 dsh-live-bridge 的 CONFIG_FILE_PATH 对齐） */
@@ -155,29 +157,54 @@ async function callBridge(method, endpoint, body = undefined, timeoutMs = 620_00
           return await fetchBridgeOnce(discoveredUrl, method, endpoint, body, timeoutMs);
         } catch (retryErr) {
           if (!retryErr?.isHttpError && isConnectionRefusedError(retryErr)) {
-            throw new Error(
+            const offlineErr = new Error(
               `无法连接到本机 DSH 实时桥（已尝试 ${primaryUrl} 与 ${discoveredUrl}）。请确认：\n` +
                 `1. DSH 桌面端已经启动；\n` +
                 `2. 若刚刚安装或更新 dsh-live-orchestrator 插件，请先重启一次 DSH 使其生效。`,
             );
+            offlineErr.isBridgeOffline = true;
+            throw offlineErr;
           }
           throw retryErr;
         }
       }
-      throw new Error(
+      const offlineErr = new Error(
         `无法连接到本机 DSH 实时桥（${primaryUrl}）。请确认：\n` +
           `1. DSH 桌面端已经启动；\n` +
           `2. 若刚刚安装或更新 dsh-live-orchestrator 插件，请先重启一次 DSH 使其生效。`,
       );
+      offlineErr.isBridgeOffline = true;
+      throw offlineErr;
     }
     if (err?.name === 'AbortError') {
-      throw new Error(
+      const timeoutErr = new Error(
         `调用 DSH 桌面端实时桥超时（>${Math.round(timeoutMs / 1000)}s），会话仍在 DSH 桌面端继续运行，可传 wait:false 或用 dsh_status(sessionId) 查询进度。`,
       );
+      timeoutErr.name = 'AbortError';
+      throw timeoutErr;
     }
     throw err;
   }
 }
+
+const sdkRunner = createSdkHeadlessRunner({
+  logger: { warn: (m) => process.stderr.write(`${m}\n`) },
+});
+
+const bridgeRouter = createBridgeRouter({
+  callDesktopBridge: callBridge,
+  probeDesktopHealth: async () => {
+    try {
+      const res = await callBridge('GET', '/health', undefined, 2000);
+      return Boolean(res?.ok);
+    } catch {
+      return false;
+    }
+  },
+  getHeadlessMode: () => resolveHeadlessMode({ configFilePath: LIVE_BRIDGE_CONFIG_PATH }),
+  sdkRunner,
+  launchDesktopSilent,
+});
 
 /**
  * 读取宿主 mcp_config.json 声明的外层 timeoutMs 天花板。
@@ -575,11 +602,23 @@ async function handleToolCall(toolName, args = {}) {
       if (typeof args.includeHistory === 'boolean') {
         qs.set('includeHistory', args.includeHistory ? 'true' : 'false');
       }
-      const res = await callBridge('GET', `/status?${qs.toString()}`, undefined, waitMs + 15_000);
+      const { result: res } = await bridgeRouter.dispatch({
+        operation: 'status',
+        sessionAffinityId: querySessionId,
+        taskAffinityId: queryTaskId,
+        desktopCall: () => callBridge('GET', `/status?${qs.toString()}`, undefined, waitMs + 15_000),
+        sdkCall: () =>
+          sdkRunner.status({
+            sessionId: querySessionId,
+            taskId: queryTaskId,
+            waitMs,
+            includeHistory: typeof args.includeHistory === 'boolean' ? args.includeHistory : undefined,
+          }),
+      });
       return { text: formatRunReport(res), isError: res.status === 'ERROR' };
     }
 
-    // 省略 sessionId 时，按 detail/fields 按需查询桥状态与能力（旧版 Bridge 自动回退 /health）
+    // 省略 sessionId 时，按 detail/fields 按需查询桥状态与能力（旧版 Bridge 自动回退 /health；桌面离线且开启无界面时返回 SDK 状态）
     const sourceHost = resolveOrchestratorHost();
     const convResolved = resolveSourceConversationId(args.sourceConversationId, sourceHost);
     const convId = convResolved.id;
@@ -618,22 +657,184 @@ async function handleToolCall(toolName, args = {}) {
 
     let health;
     let legacyBridge = false;
-    try {
-      health = await callBridge('GET', capabilityEndpoint, undefined, 5000);
-      legacyBridge = !Array.isArray(health?.fields);
-    } catch (err) {
-      if (err?.isHttpError && err.status === 404) {
-        legacyBridge = true;
-        const legacyParams = new URLSearchParams();
-        if (convId) legacyParams.set('sourceConversationId', convId);
-        if (queryCwd) legacyParams.set('cwd', queryCwd);
-        legacyParams.set('includeSkills', wantSkills ? '1' : '0');
-        const legacyQuery = legacyParams.toString();
-        health = await callBridge('GET', `/health${legacyQuery ? `?${legacyQuery}` : ''}`, undefined, 5000);
-      } else {
-        throw err;
+    const routed = await bridgeRouter.dispatch({
+      operation: 'capabilities',
+      desktopCall: async () => {
+        try {
+          const data = await callBridge('GET', capabilityEndpoint, undefined, 5000);
+          return { data, legacy: !Array.isArray(data?.fields) };
+        } catch (err) {
+          if (err?.isHttpError && err.status === 404) {
+            const legacyParams = new URLSearchParams();
+            if (convId) legacyParams.set('sourceConversationId', convId);
+            if (queryCwd) legacyParams.set('cwd', queryCwd);
+            legacyParams.set('includeSkills', wantSkills ? '1' : '0');
+            const legacyQuery = legacyParams.toString();
+            const data = await callBridge('GET', `/health${legacyQuery ? `?${legacyQuery}` : ''}`, undefined, 5000);
+            return { data, legacy: true };
+          }
+          throw err;
+        }
+      },
+      sdkCall: async () => ({
+        data: await sdkRunner.getCapabilities({
+          cwd: queryCwd || null,
+          sourceConversationId: convId,
+          sourceHost,
+        }),
+        legacy: false,
+      }),
+    });
+
+    if (routed.backend === 'sdk-preset') {
+      const cap = routed.result.data;
+      const sdkCfg = cap.config && typeof cap.config === 'object' ? cap.config : {};
+      const projectedPluginsText =
+        Array.isArray(cap.projectedPlugins) && cap.projectedPlugins.length > 0
+          ? cap.projectedPlugins.join(', ')
+          : '无';
+      const fmtModel = (provider, model) => (provider && model ? `${provider}/${model}` : null);
+      const outsourceModel =
+        fmtModel(sdkCfg.defaultProvider, sdkCfg.defaultModel) ||
+        (sdkCfg.defaultProvider ? `${sdkCfg.defaultProvider}/（跟随该渠道默认）` : null) ||
+        '跟随 DSH 桌面端默认';
+      const reasoningLabel =
+        typeof sdkCfg.defaultReasoningEffort === 'string' && sdkCfg.defaultReasoningEffort.trim()
+          ? sdkCfg.defaultReasoningEffort.trim()
+          : '跟随模型默认（续聊沿用会话当前设置）';
+      const resolvedModelText = cap.defaultModel
+        ? `${cap.defaultModel.provider}/${cap.defaultModel.model}${cap.defaultModel.reasoningEffort ? ` (${cap.defaultModel.reasoningEffort})` : ''}`
+        : '未知';
+      const reuseLabel =
+        sdkCfg.autoReuseSession === false
+          ? '关闭（每次新建会话）'
+          : `开启${Number(sdkCfg.reuseMaxIdleMinutes) > 0 ? `（空闲 ≤ ${sdkCfg.reuseMaxIdleMinutes} 分钟才复用）` : '（不限空闲时长）'}`;
+      const timeoutSec = Number.isFinite(sdkCfg.defaultTimeoutSec) ? sdkCfg.defaultTimeoutSec : 600;
+      const stallSec = Number.isFinite(sdkCfg.defaultStallTimeoutSec)
+        ? sdkCfg.defaultStallTimeoutSec
+        : cap.defaultStallTimeoutSec ?? 180;
+      const inlineLimit = sdkCfg.inlineSummaryLimit ?? cap.inlineSummaryLimit ?? 8000;
+      const idleMinutes = Number.isFinite(sdkCfg.headlessIdleMinutes) ? sdkCfg.headlessIdleMinutes : 10;
+      const includeHistoryLabel =
+        (Object.prototype.hasOwnProperty.call(sdkCfg, 'includeSessionHistoryDefault')
+          ? sdkCfg.includeSessionHistoryDefault
+          : cap.includeSessionHistoryDefault) !== false
+          ? '开启'
+          : '关闭';
+      const streamHeartbeatSec = Number.isFinite(cap.streamHeartbeatSec) ? cap.streamHeartbeatSec : null;
+      const streamHeartbeatLabel =
+        streamHeartbeatSec === null
+          ? '未知'
+          : streamHeartbeatSec <= 0
+            ? '关闭'
+            : `${streamHeartbeatSec}s${cap.streamHeartbeatAuto === true ? '（跟随卡死阈值对半）' : '（自定义）'}`;
+      const streamListenerLabel =
+        streamHeartbeatSec !== null && streamHeartbeatSec <= 0
+          ? '已关闭'
+          : !cap.sdkProcessRunning
+            ? '待按需启动时挂载'
+            : cap.streamListenerAvailable === true
+              ? '可用'
+              : cap.streamListenerAvailable === false
+                ? '不可用（回退事件判定）'
+                : '初始化中';
+      const hostCeiling = resolveHostTimeoutMs();
+      const hostCeilingMs = hostCeiling ?? DEFAULT_HOST_TIMEOUT_MS;
+      const syncPlan = planSyncHttpTimeout({
+        effectiveTimeoutMs: Math.round(timeoutSec) * 1000,
+        effectiveTimeoutSec: Math.round(timeoutSec),
+        source: 'health',
+      });
+      const hostCeilingLabel =
+        hostCeiling === null
+          ? `${Math.round(hostCeilingMs / 1000)}s（默认参考基线，未设置 DSH_EXECUTOR_HOST_TIMEOUT_MS）`
+          : `${Math.round(hostCeilingMs / 1000)}s（DSH_EXECUTOR_HOST_TIMEOUT_MS）`;
+      const clientTimeoutLabel = syncPlan.exceeds
+        ? `客户端将按设置页上限请求 ${Math.round(syncPlan.httpTimeout / 1000)}s，但宿主外层可能先超时`
+        : `客户端按设置页上限请求 ${Math.round(syncPlan.httpTimeout / 1000)}s，未超过宿主天花板`;
+      const convSourceLabel =
+        convResolved.source === 'explicit'
+          ? `${convId}（显式传参）`
+          : convResolved.source === 'codex-env'
+            ? `${convId}（MCP 进程环境变量 CODEX_THREAD_ID）`
+            : '未提供';
+
+      const sdkLines = [
+        `DSH 实时桥状态: 桌面端离线，已切换无界面执行模式（sdk-preset, mcp v${SERVER_VERSION}）`,
+        `WAIT_SCRIPT: ${WAIT_SCRIPT_PATH}`,
+        `SDK 就绪状态: ${cap.sdkReady ? '可用（按需拉起）' : '不可用'} | SDK 子进程: ${cap.sdkProcessRunning ? `运行中 (PID=${cap.pid})` : '未启动（按需启动）'}`,
+        `DSH CLI 版本: ${cap.dshVersion || '未探测到'}（最低要求 ${cap.minVersion}）${cap.cliPath ? ` | 路径: ${cap.cliPath}` : ''}`,
+        `外包默认模型: ${outsourceModel}（仅新建会话生效；续聊沿用会话当前模型） | 默认推理强度: ${reasoningLabel}`,
+        `实际生效执行模型: ${resolvedModelText}`,
+        `应急兜底模型: ${describeFallbackConfig(cap)}`,
+        `默认外包 Preset: ${sdkCfg.defaultAgentPreset || cap.defaultAgentPreset || 'standard'} | 默认访问模式: ${sdkCfg.defaultAccessMode || 'write'} | 运行中无界面任务数: ${cap.activeTasks ?? 0} | 已兼容注入纯后端插件: ${projectedPluginsText}`,
+        `会话自动复用: ${reuseLabel} | 来源标识: ${sourceHost} | 来源会话: ${convSourceLabel}`,
+        `设置页同步等待上限: ${timeoutSec}s | 卡死熔断阈值: ${stallSec}s | 超长落盘阈值: ${inlineLimit} 字符 | 离线空闲自动退出: ${idleMinutes} 分钟`,
+        `离线/历史查询附带全量上下文: ${includeHistoryLabel}`,
+        `流式保活心跳: ${streamHeartbeatLabel} | 流式监听状态: ${streamListenerLabel}`,
+        `客户端/宿主超时: 宿主天花板 ${hostCeilingLabel} | ${clientTimeoutLabel}`,
+        `单写者交接说明: 桌面端上线后优先复用桌面实时桥；无界面新建的会话将在释放租约并上线桌面端后自动安全补齐来源标题与工作区归属。`,
+      ];
+      const sourceConvWarning = describeCodexEnvConvWarning(convResolved);
+      if (sourceConvWarning) {
+        sdkLines.push(`SOURCE_CONV_WARNING: ${sourceConvWarning}`);
       }
+      const hostCeilingWarning = describeHostCeilingWarning(syncPlan, sourceHost);
+      if (hostCeilingWarning) {
+        sdkLines.push(`TIMEOUT_WARNING: ${hostCeilingWarning}`);
+      }
+      if (Array.isArray(cap.cwdLocks)) {
+        const sdkLocksText = cap.cwdLocks
+          .map(
+            (l) =>
+              `- ${l.cwd} → ${l.sessionId}${l.title ? `「${l.title}」` : ''} (${l.stalled ? `STALLED ${l.idleSec}s` : `${((l.elapsedMs || 0) / 1000).toFixed(1)}s`})`,
+          )
+          .join('\n');
+        sdkLines.push('', '当前活跃目录写锁:', sdkLocksText || '（无）');
+      }
+      if (Array.isArray(cap.mcpServers)) {
+        const sdkMcpText = cap.mcpServers
+          .map((m) => `- ${m.name} (${m.transport || 'unknown'})`)
+          .join('\n');
+        sdkLines.push(
+          '',
+          'DSH 已配置 MCP 服务（无界面 SDK 自动投影加载，可直接委派 DSH 调用）:',
+          sdkMcpText || '（无）',
+        );
+      }
+      if (Array.isArray(cap.conversationSessions) && cap.conversationSessions.length > 0) {
+        sdkLines.push(
+          '',
+          '当前来源会话已关联的 DSH 会话:',
+          ...cap.conversationSessions.map(
+            (s) => `- ${s.sessionId} [${s.state || 'IDLE'}]${s.title ? `「${s.title}」` : ''}${s.cwd ? ` (${s.cwd})` : ''}`,
+          ),
+        );
+      }
+      if (Array.isArray(cap.workspaces)) {
+        const wsHeading = cap.workspacesFilteredByCwd
+          ? `已注册 DSH 工作区（按 cwd 过滤：匹配 ${cap.workspaces.length} / 共 ${cap.totalWorkspaces ?? '?'} 个）:`
+          : '已注册 DSH 工作区:';
+        const wsLines = cap.workspaces.map((w) => {
+          const extra = Array.isArray(w.paths) && w.paths.length > 1 ? ` (+${w.paths.length - 1} 目录)` : '';
+          return `- ${w.title}: ${w.path || '未知目录'}${extra} [${w.id}]`;
+        });
+        sdkLines.push('', wsHeading, wsLines.length > 0 ? wsLines.join('\n') : '（无）');
+      }
+      if (wantSkills && Array.isArray(cap.skills)) {
+        sdkLines.push(
+          '',
+          '本地发现的 Skill 清单:',
+          cap.skills.length > 0
+            ? cap.skills.map((s) => `- ${s.name} [${s.source}]: ${s.description || '（无简介）'}`).join('\n')
+            : '（无）',
+        );
+      }
+      return { text: sdkLines.join('\n'), isError: !cap.sdkReady };
     }
+
+    health = routed.result.data;
+    legacyBridge = routed.result.legacy;
 
     let legacyModels = null;
     let modelsError = null;
@@ -777,6 +978,7 @@ async function handleToolCall(toolName, args = {}) {
       `会话自动复用: ${reuseLabel} | 来源标识: ${sourceHost} | 来源会话: ${convSourceLabel} | 自动创建工作区: ${cfg.autoCreateWorkspace === true ? '开启' : '关闭'}`,
       `设置页同步等待上限: ${timeoutSec}s | 待审批快速唤醒: ${pendingInputLabel} | 卡死熔断阈值: ${stallSec}s | 超长落盘阈值: ${cfg.inlineSummaryLimit ?? health.inlineSummaryLimit ?? 8000} 字符`,
       `离线/历史查询附带全量上下文: ${includeSessionHistoryLabel}`,
+      `桌面离线无界面策略: ${cfg.headlessMode || resolveHeadlessMode({ configFilePath: LIVE_BRIDGE_CONFIG_PATH })}`,
       `流式保活心跳: ${streamHeartbeatLabel} | 流式监听状态: ${streamListenerLabel}`,
       `客户端/宿主超时: 宿主天花板 ${hostCeilingLabel} | ${clientTimeoutLabel}`,
       `桌面端默认执行模型: ${def}`,
@@ -842,31 +1044,31 @@ async function handleToolCall(toolName, args = {}) {
     const explicitTimeoutMs = Number.isInteger(args.timeoutMs) && args.timeoutMs > 0 ? args.timeoutMs : undefined;
     const syncPlan = wait ? planSyncHttpTimeout(await resolveSyncTimeout(explicitTimeoutMs)) : null;
     const httpTimeout = syncPlan ? syncPlan.httpTimeout : 30_000;
-    const res = await callBridge(
-      'POST',
-      '/run',
-      {
-        task: finalTask,
-        idempotencyKey,
-        cwd: args.cwd,
-        sourceConversationId,
-        sourceHost,
-        title: args.title,
-        forceNewSession: args.forceNewSession === true,
-        ...(accessMode ? { accessMode } : {}),
-        agentPreset: args.agentPreset,
-        provider: args.provider,
-        model: args.model,
-        reasoningEffort: args.reasoningEffort,
-        wait,
-        bridgeQuestions: true,
-        stallTimeoutSec: args.stallTimeoutSec,
-        inlineSummaryLimit: args.inlineSummaryLimit,
-        ...(typeof args.autoCreateWorkspace === 'boolean' ? { autoCreateWorkspace: args.autoCreateWorkspace } : {}),
-        ...(explicitTimeoutMs !== undefined ? { timeoutMs: explicitTimeoutMs } : {}),
-      },
-      httpTimeout,
-    );
+    const runPayload = {
+      task: finalTask,
+      idempotencyKey,
+      cwd: args.cwd,
+      sourceConversationId,
+      sourceHost,
+      title: args.title,
+      forceNewSession: args.forceNewSession === true,
+      ...(accessMode ? { accessMode } : {}),
+      agentPreset: args.agentPreset,
+      provider: args.provider,
+      model: args.model,
+      reasoningEffort: args.reasoningEffort,
+      wait,
+      bridgeQuestions: true,
+      stallTimeoutSec: args.stallTimeoutSec,
+      inlineSummaryLimit: args.inlineSummaryLimit,
+      ...(typeof args.autoCreateWorkspace === 'boolean' ? { autoCreateWorkspace: args.autoCreateWorkspace } : {}),
+      ...(explicitTimeoutMs !== undefined ? { timeoutMs: explicitTimeoutMs } : {}),
+    };
+    const { result: res } = await bridgeRouter.dispatch({
+      operation: 'run',
+      desktopCall: () => callBridge('POST', '/run', runPayload, httpTimeout),
+      sdkCall: () => sdkRunner.run(runPayload),
+    });
     return {
       text: appendExtraNotices(formatRunReport(res), {
         timeoutWarning: describeHostCeilingWarning(syncPlan, sourceHost),
@@ -886,27 +1088,29 @@ async function handleToolCall(toolName, args = {}) {
     const explicitTimeoutMs = Number.isInteger(args.timeoutMs) && args.timeoutMs > 0 ? args.timeoutMs : undefined;
     const syncPlan = wait ? planSyncHttpTimeout(await resolveSyncTimeout(explicitTimeoutMs)) : null;
     const httpTimeout = syncPlan ? syncPlan.httpTimeout : 30_000;
-    const res = await callBridge(
-      'POST',
-      '/resume',
-      {
-        sessionId: args.sessionId,
-        message: finalMessage,
-        cwd: args.cwd,
-        sourceHost,
-        idempotencyKey,
-        ...(accessMode ? { accessMode } : {}),
-        provider: args.provider,
-        model: args.model,
-        reasoningEffort: args.reasoningEffort,
-        wait,
-        bridgeQuestions: true,
-        stallTimeoutSec: args.stallTimeoutSec,
-        inlineSummaryLimit: args.inlineSummaryLimit,
-        ...(explicitTimeoutMs !== undefined ? { timeoutMs: explicitTimeoutMs } : {}),
-      },
-      httpTimeout,
-    );
+    const resumePayload = {
+      sessionId: args.sessionId,
+      message: finalMessage,
+      cwd: args.cwd,
+      sourceHost,
+      idempotencyKey,
+      ...(accessMode ? { accessMode } : {}),
+      provider: args.provider,
+      model: args.model,
+      reasoningEffort: args.reasoningEffort,
+      wait,
+      bridgeQuestions: true,
+      stallTimeoutSec: args.stallTimeoutSec,
+      inlineSummaryLimit: args.inlineSummaryLimit,
+      ...(explicitTimeoutMs !== undefined ? { timeoutMs: explicitTimeoutMs } : {}),
+    };
+    const { result: res } = await bridgeRouter.dispatch({
+      operation: 'resume',
+      sessionAffinityId: args.sessionId,
+      rejectDesktopIfSdkLeased: true,
+      desktopCall: () => callBridge('POST', '/resume', resumePayload, httpTimeout),
+      sdkCall: () => sdkRunner.resume(resumePayload),
+    });
     return {
       text: appendExtraNotices(formatRunReport(res), {
         timeoutWarning: describeHostCeilingWarning(syncPlan, sourceHost),
@@ -917,10 +1121,21 @@ async function handleToolCall(toolName, args = {}) {
 
   if (toolName === 'dsh_answer') {
     const { sessionId, sourceConversationId, requestId, answers, delegateToDesktop } = args;
-    const res = await callBridge('POST', '/answer', {
-      sessionId, sourceConversationId, requestId, answers, delegateToDesktop,
-    }, 10_000);
-    const action = res.delegated ? '问题已转交 DSH 桌面，请提醒用户处理' : '答案已送回原生提问';
+    const answerPayload = { sessionId, sourceConversationId, requestId, answers, delegateToDesktop };
+    const { result: res } = await bridgeRouter.dispatch({
+      operation: 'answer',
+      sessionAffinityId: sessionId,
+      desktopCall: () => callBridge('POST', '/answer', answerPayload, 10_000),
+      sdkCall: () => sdkRunner.answer(answerPayload),
+    });
+    const action =
+      res.kind === 'approval'
+        ? res.delegated
+          ? '权限审批已取消（无界面模式下转交桌面会按取消处理）'
+          : `权限审批决定（${res.outcome}）已回传给无界面 DSH`
+        : res.delegated
+          ? '问题已转交 DSH 桌面，请提醒用户处理'
+          : '答案已送回原生提问';
     return { text: `${action}。继续等待原会话 ${sessionId}，不要重复派单或调用 dsh_resume。`, isError: false };
   }
 
@@ -928,12 +1143,14 @@ async function handleToolCall(toolName, args = {}) {
     const sessionId = typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
     const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : '';
     if (!sessionId && !taskId) throw new Error('缺少 sessionId 或 taskId');
-    const res = await callBridge(
-      'POST',
-      '/cancel',
-      { ...(sessionId ? { sessionId } : {}), ...(taskId ? { taskId } : {}) },
-      10_000,
-    );
+    const cancelPayload = { ...(sessionId ? { sessionId } : {}), ...(taskId ? { taskId } : {}) };
+    const { result: res } = await bridgeRouter.dispatch({
+      operation: 'cancel',
+      sessionAffinityId: sessionId,
+      taskAffinityId: taskId,
+      desktopCall: () => callBridge('POST', '/cancel', cancelPayload, 10_000),
+      sdkCall: () => sdkRunner.cancel(cancelPayload),
+    });
     const notice = res.versionNotice ? `\nVERSION_NOTICE: ${res.versionNotice}` : '';
     const taskLabel = res.taskId ? `（TASK_ID: ${res.taskId}）` : '';
     return { text: `已发送取消指令给会话 ${res.sessionId}${taskLabel}。${notice}`, isError: false };
@@ -952,10 +1169,24 @@ const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity 
 let inflightCount = 0;
 let stdinClosed = false;
 
+let exiting = false;
 function maybeExit() {
-  if (stdinClosed && inflightCount === 0) {
-    process.exit(0);
+  if (stdinClosed && inflightCount === 0 && !exiting) {
+    exiting = true;
+    void sdkRunner.shutdown('mcp-stdin-closed').finally(() => {
+      process.exit(0);
+    });
   }
+}
+
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    if (exiting) return;
+    exiting = true;
+    void sdkRunner.shutdown(`signal-${sig}`).finally(() => {
+      process.exit(0);
+    });
+  });
 }
 
 rl.on('line', (line) => {

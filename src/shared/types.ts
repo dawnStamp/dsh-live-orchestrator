@@ -2,6 +2,9 @@
 
 export type AccessMode = "write" | "read-only";
 
+/** 桌面端离线时的无界面执行策略 */
+export type HeadlessMode = "off" | "sdk-preset" | "desktop-silent";
+
 /** 思考等级枚举；具体模型实际支持哪些档位以 ModelEntry.reasoning.efforts 为准，不得写死全集 */
 export type ReasoningEffort = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
@@ -54,6 +57,10 @@ export interface BridgeConfig {
   maxConvMapEntries: number;
   /** 派发 prompt 时传给 DSH 的 IANA 时区 */
   clientTimeZone: string;
+  /** 桌面端离线时的无界面执行策略（默认 off 仅桌面在线时执行） */
+  headlessMode: HeadlessMode;
+  /** 无界面 SDK 空闲自动退出释放会话锁的分钟数（1~120） */
+  headlessIdleMinutes: number;
 }
 
 /** 单个字段的取值来源：UI 持久化 > cordis.patch.yml > 代码内置默认。 */

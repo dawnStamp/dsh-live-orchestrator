@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://nodejs.org/"><img src="assets/badges/node.svg" height="20" alt="Node.js >= 22" /></a>
-  <img src="assets/badges/dsh.svg" height="20" alt="DSH >= 0.2.2-rc.2" />
+  <img src="assets/badges/dsh.svg" height="20" alt="DSH >= 0.3.0-rc.1" />
   <img src="assets/badges/mcp.svg" height="20" alt="MCP stdio" />
   <a href="LICENSE"><img src="assets/badges/license.svg" height="20" alt="License: MIT" /></a>
 </p>
@@ -33,13 +33,11 @@
 
 ## Quick Start
 
-The minimum DSH version is `0.2.2-rc.2`, with no upper limit. The plugin selects APIs by availability. The table documents previously reviewed releases. The desktop baseline in `dsh_status` is for diagnostics only. Future API changes may still require a plugin update.
+The minimum DSH version is `0.3.0-rc.1`, with no upper limit. The plugin selects APIs by availability. The table documents previously reviewed releases. The desktop baseline in `dsh_status` is for diagnostics only. Future API changes may still require a plugin update.
 
 | DSH version | Settings authorization | Model catalog | Workspace directories |
 | --- | --- | --- | --- |
-| `0.2.2-rc.2` through `rc.5` | `connection.requestRejection` | `sessionController.modelCatalog` | `workspace.path` |
-| `0.2.3-alpha.1` through `alpha.3` | Host authentication and owner check | `sessionController.modelCatalog` | `workspace.path` |
-| `0.2.3-alpha.4`, `0.3.0-alpha.1`, `0.3.0-rc.1` through `rc.5` | Host authentication and owner check | `modelController.catalog` | `workspace.path` |
+| `0.3.0-rc.1` through `rc.5` | Host authentication and owner check | `modelController.catalog` | `workspace.path` |
 | `0.4.0-alpha.1` | Host authentication and owner check | `modelController.catalog` | `workspaceRegistry.environments` (fallback to `workspace.path` on older hosts) |
 
 ### 1. Install into DeepSeek Harness
@@ -339,7 +337,7 @@ Classification prefers DSH's structured error fields (`reason.error.code` / `sta
 | Cannot connect to `127.0.0.1:24810` | Ensure DSH Desktop is running and `dsh-live-orchestrator` is enabled, then check `dsh_status`. |
 | `dsh-executor` tools missing after One-Click Connect | Restart Antigravity / Codex and start a **new conversation** to reload MCP tools and skills. |
 | **协同编排** missing in DSH Settings | Restart DSH Desktop once after installing the plugin. |
-| Settings keep loading or the model list reports `modelCatalog is not a function` | Update the plugin to 1.0.6 and restart DSH. The plugin retains the 0.2.2 APIs and supports host authentication from 0.2.3 and the new model catalog from 0.2.3-alpha.4. If access is denied, open settings as the host owner. |
+| Settings keep loading or the model list reports `modelCatalog is not a function` | Upgrade DSH to `>= 0.3.0-rc.1`, update the plugin, and restart DSH. If access is denied, open settings as the host owner. |
 | Session appears under Ungrouped in DSH | Add the project directory as a workspace in DSH, or enable `autoCreateWorkspace`. |
 | Host reports MCP call timeout on long sync runs | Increase sync timeout in DSH Settings and re-click One-Click Connect, or switch to `wait: false` + `wait.mjs`. |
 | Verify MCP server manually from terminal | Run `echo '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' \| node <path-to-package>/mcp-server/server.mjs`. |

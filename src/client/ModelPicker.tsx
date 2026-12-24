@@ -1,6 +1,13 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { ModelCatalog, ModelEntry, ReasoningEffort, ReasoningEffortOption } from "../shared/types.ts";
+import type { ModelCatalog, ModelEntry, ReasoningEffort } from "../shared/types.ts";
+import {
+  badgeTextOf,
+  effortLabel,
+  effortOptionsOf,
+  filterModelGroups,
+  findModel,
+} from "../shared/model-picker-helpers.js";
 
 /**
  * 两级下钻的模型选择器（单触发器 + 一个弹窗），替代原先「渠道 / 模型 / 推理强度」三行下拉。
@@ -76,44 +83,6 @@ interface RowTarget {
   provider?: string | null;
 }
 
-function effortOptionsOf(entry: ModelEntry | undefined): ReasoningEffortOption[] {
-  return entry?.reasoning?.efforts ?? [];
-}
-
-/**
- * 解析模型徽标文案：新版 DSH 的 badge 是 `{ text, tone }`，text 还可能是多语言映射；
- * 旧版直接给字符串。这里统一收敛为可安全渲染的字符串。
- */
-function badgeTextOf(badge: ModelEntry["badge"]): string | undefined {
-  if (typeof badge === "string") return badge.trim() || undefined;
-  if (!badge || typeof badge !== "object") return undefined;
-  const text = badge.text;
-  if (typeof text === "string") return text.trim() || undefined;
-  if (!text || typeof text !== "object") return undefined;
-  const locale = typeof navigator !== "undefined" ? navigator.language.toLowerCase() : "";
-  for (const key of [locale, locale.split("-")[0], "zh", "en"]) {
-    if (!key) continue;
-    const value = (text as Record<string, unknown>)[key];
-    if (typeof value === "string" && value.trim()) return value.trim();
-  }
-  for (const value of Object.values(text)) {
-    if (typeof value === "string" && value.trim()) return value.trim();
-  }
-  return undefined;
-}
-
-function findModel(groupId: string | null, modelId: string | null, catalog: ModelCatalog | null): ModelEntry | undefined {
-  if (!groupId || !modelId || !catalog) return undefined;
-  return catalog.groups.find((group) => group.id === groupId)?.models.find((entry) => entry.id === modelId);
-}
-
-/** 档位展示名优先取目录里的 name，取不到就回退 id 原文 */
-function effortLabel(entry: ModelEntry | undefined, effortId: string | null): string | null {
-  if (!effortId) return null;
-  const option = effortOptionsOf(entry).find((item) => item.id === effortId);
-  return option?.name || effortId;
-}
-
 function toReasoningEffort(value: string | null): ReasoningEffort | null {
   return value ? (value as ReasoningEffort) : null;
 }
@@ -135,23 +104,7 @@ export function ModelPicker(props: ModelPickerProps) {
   const currentModel = useMemo(() => findModel(provider, model, catalog), [provider, model, catalog]);
 
   /** 搜索过滤：命中渠道名/ID 时保留整组，否则只保留命中的模型 */
-  const visibleGroups = useMemo(() => {
-    const keyword = query.trim().toLowerCase();
-    if (!keyword) return groups;
-    const matched: typeof groups = [];
-    for (const group of groups) {
-      const groupHit =
-        group.name.toLowerCase().includes(keyword) || group.id.toLowerCase().includes(keyword);
-      const models = groupHit
-        ? group.models
-        : group.models.filter(
-            (entry) =>
-              entry.name.toLowerCase().includes(keyword) || entry.id.toLowerCase().includes(keyword),
-          );
-      if (models.length > 0) matched.push({ ...group, models });
-    }
-    return matched;
-  }, [groups, query]);
+  const visibleGroups = useMemo(() => filterModelGroups(groups, query), [groups, query]);
   const currentEfforts = useMemo(() => effortOptionsOf(currentModel), [currentModel]);
 
   /**

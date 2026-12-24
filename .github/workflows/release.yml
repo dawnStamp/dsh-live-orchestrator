@@ -30,6 +30,9 @@ jobs:
       - name: Build client bundle
         run: npm run build
 
+      - name: Run contract tests
+        run: npm test
+
       - name: Pack tarball
         run: npm pack
 

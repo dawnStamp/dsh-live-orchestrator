@@ -5,6 +5,7 @@ import { ModelPicker } from "./ModelPicker.tsx";
 import type {
   AccessMode,
   BridgeConfig,
+  HeadlessMode,
   HostId,
   HostInstallRow,
   UiState,
@@ -79,7 +80,8 @@ type NumericField =
   | "offloadHeadChars"
   | "offloadTailChars"
   | "maxReportFiles"
-  | "maxConvMapEntries";
+  | "maxConvMapEntries"
+  | "headlessIdleMinutes";
 
 type FormValue = Omit<BridgeConfig, NumericField> & Record<NumericField, string>;
 
@@ -99,6 +101,8 @@ function toForm(config: BridgeConfig): FormValue {
     offloadTailChars: String(config.offloadTailChars),
     maxReportFiles: String(config.maxReportFiles),
     maxConvMapEntries: String(config.maxConvMapEntries),
+    headlessMode: config.headlessMode ?? "off",
+    headlessIdleMinutes: String(config.headlessIdleMinutes ?? 10),
   };
 }
 
@@ -140,6 +144,8 @@ function fromForm(form: FormValue, sticky: BridgeConfig): BridgeConfig {
     fallbackModel: form.fallbackModel?.trim() ? form.fallbackModel.trim() : null,
     // 兜底推理强度：空串/未选即 null（仅当前模型不支持思考等级时允许）；不给任何隐式回填，避免保存出用户没选过的档位
     fallbackReasoningEffort: form.fallbackReasoningEffort ? form.fallbackReasoningEffort : null,
+    headlessMode: form.headlessMode || sticky.headlessMode || "off",
+    headlessIdleMinutes: num(form.headlessIdleMinutes, sticky.headlessIdleMinutes ?? 10),
   };
 }
 
@@ -932,6 +938,51 @@ export function BridgeSettings() {
             label="自动创建工作区"
           />
         </Cell>
+      </Group>
+
+      <Group title="无界面执行（桌面离线兜底）">
+        <Cell
+          title="桌面离线执行策略"
+          note="桌面端在线始终优先复用实时桥；仅确认桌面离线时按此策略执行，通信超时绝不跨端重发"
+        >
+          <IosSelect
+            ariaLabel="桌面离线执行策略"
+            value={form.headlessMode}
+            options={[
+              {
+                value: "off",
+                label: "关闭（仅桌面在线执行）",
+                hint: "桌面未启动时直接报错提醒，不自动拉起后台进程",
+              },
+              {
+                value: "sdk-preset",
+                label: "官方 SDK 无界面模式（sdk-preset）",
+                hint: "按需拉起无界面 SDK 进程执行，复用凭据引用且不改全局配置",
+              },
+              {
+                value: "desktop-silent",
+                label: "静默启动桌面端（备选）",
+                hint: "离线时尝试 --hidden 后台启动 DSH 桌面端并等待实时桥就绪",
+              },
+            ]}
+            onChange={(next) => update("headlessMode", next as HeadlessMode)}
+          />
+        </Cell>
+        {form.headlessMode === "sdk-preset" && (
+          <Cell
+            title="SDK 空闲自动回收"
+            note="全部无界面任务收尾且空闲超过该时长后自动 shutdown 释放内存与会话锁"
+          >
+            <NumField
+              value={form.headlessIdleMinutes}
+              unit="分钟"
+              min={1}
+              max={120}
+              ariaLabel="SDK 空闲自动回收分钟数"
+              onChange={(next) => update("headlessIdleMinutes", next)}
+            />
+          </Cell>
+        )}
       </Group>
 
       <Group title="超时与报告落盘">

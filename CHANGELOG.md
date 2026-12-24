@@ -2,6 +2,32 @@
 
 本文档记录 `dsh-live-orchestrator` 每个版本的可见变更。版本号遵循语义化版本规范（Semantic Versioning）。
 
+## [1.1.0] - 2026-12-24
+
+### 新增
+- **桌面离线无界面执行模式（官方 `dsh --profile sdk-preset` + 静默启动桌面端备选）**：
+  - **智能桥接路由（`mcp-server/bridge-router.mjs`）**：桌面端在线时始终优先复用实时桥；仅在确认桌面离线（连接拒绝）且用户启用无界面模式时按需启动无界面执行；遇到通信超时（`AbortError`）或 HTTP 4xx/5xx 业务错误时绝不自动跨执行端重发，彻底杜绝重复派单；保留 `desktop-silent`（`--hidden` 后台静默拉起桌面端并等待桥就绪）作为备选策略。
+  - **零依赖无界面 SDK 执行引擎（`mcp-server/sdk-runner.mjs`）**：基于官方 `dsh --profile sdk-preset` JSON-RPC 2.0 stdio 协议构建，完整对齐桌面实时桥核心契约，包括同目录写锁互斥、任务级 `taskId` 与 `idempotencyKey` 防重复执行、写任务与只读任务统一 Git 基线审计及越界硬检查、超长报告自动落盘、同会话应急兜底自动降级重试 1 次，以及全部任务收尾后空闲自动退出释放内存与锁。
+  - **安全配置投影与纯后端插件自动注入（`lib/sdk-patch-projector.js`）**：按白名单从 Desktop `cordis.patch.yml` 提取非 UI 的模型渠道适配器、MCP、子代理模型路由、权限预设与 `web` 联网配置合成临时 `--patch` 叠加启动，仅复用凭据引用（credential ID），绝不读取或拷贝密钥、绝不修改全局或桌面配置；自动发现已安装的纯后端第三方工具插件（不含 `dsh.client` 前端 UI）并通过 `- insert:` 以 `file://` URL 动态注入 `sdk-preset`。
+  - **零 Token 后台静默等待（`wait.mjs` 自动发现无界面状态端点）**：无界面任务启动后按需开启仅监听 `127.0.0.1:0` 的只读 Bearer 鉴权 `/status` 微端点并写入独立发现文件 `.live-bridge-headless-runtime.json`（退出自动清理）；`mcp-server/wait.mjs` 在桌面离线或桌面未持有该任务时自动回退连接无界面端点进行后台长轮询，`RUNNING` 报告透出 `WAIT_SCRIPT`，编排端等待期间无需反复调用 `dsh_status` 消耗 Token。
+  - **无界面权限审批与原生提问回传编排端**：收到 `approval/request` 或 `user-question/ask` 时立即挂起并实时返回 `WAITING_INPUT`（审批请求显式标注 `APPROVAL_REQUIRED: true` 与 `CAN_ANSWER: true`，严禁主模型自行代批），由编排端向用户确认后通过 `dsh_answer` 回传 `allowed-once` / `rejected` / `cancelled` 或问题答案。
+  - **无界面流式输出保活心跳（`lib/sdk-stream-heartbeat-plugin.js`）**：按生效 `streamHeartbeatSec` 向 `sdk-preset` 注入极简 Cordis 后端插件，在进程内订阅 `agent/assistant-stream` 且绝不读取/缓存流式文本，仅按节流周期向 `stderr` 输出轻量 JSON 标记（绝不写入 `stdout`，保护 JSON-RPC 2.0 通道纯净），防止单步长思考/长生成超过卡死阈值触发误报 `STALLED`，快照同步输出 `STREAM:` 流式活跃提示。
+  - **单写者租约保护、工作区对齐与离线历史只读恢复（`lib/headless-handoff.js`、`lib/headless-storage.js`）**：通过 `$DSH_HOME/.live-bridge-sdk-lease.json` 与 PID 存活检查防止无界面 SDK 与桌面端双写同一会话（桌面端 `/resume` 自动 409 拦截）；将规范化工作区路径纳入 SDK 进程复用键保证 `SessionHeader.cwd` 严格匹配目标工作区，桌面端上线后自动调用官方 `workspace.attachSession()` 安全补齐来源标题与工作区归属；支持基于 Node 22 原生多帧 zstd 解压只读恢复 `session.v4.jsonl.zstd` 离线会话状态与 `includeHistory` 全量上下文。
+  - **设置页与离线能力自检补齐**：新增热生效配置项 `headlessMode`（`off` / `sdk-preset` / `desktop-silent`，默认关闭）与 `headlessIdleMinutes`（1~120 分钟，默认 10 分钟）；离线 `dsh_status()` 完整展示外包默认模型、实际生效模型、应急兜底配置、预设、访问模式、超时/卡死/落盘/流式心跳、宿主超时提醒（`TIMEOUT_WARNING`）、活跃目录写锁、已注入纯后端插件、只读已配置 MCP 清单及已注册工作区列表。
+- **零依赖自动化契约测试套件与 CI / 发版门禁**：
+  - 抽离前端 `ModelPicker` 纯解析逻辑至 `src/shared/model-picker-helpers.js`（附 `.d.ts` 类型定义）。
+  - 新增 8 份零第三方依赖 `node --test` 契约测试（`tests/*.test.mjs`，共 40 项），覆盖 `session-manager`、`turn-executor`、`/health` 与 `/capabilities` 鉴权与按需裁剪、报告落盘与 Git 基线审计、`ModelPicker` 徽标与筛选解析、DSH `0.2.2` ~ `0.4.0+` 宿主契约兼容、安全配置投影与单写者交接，以及无界面路由、审批/提问回传、流式保活、兜底状态重置与真实 `wait.mjs` 后台等待全链路。
+  - 新增 `npm test` 脚本、Linux / Windows 双平台持续集成工作流 `.github/workflows/ci.yml`，并在 `.github/workflows/release.yml` 打包发布前加入自动化契约测试门禁。
+
+### 变更
+- **统一最低支持 DSH 版本为 `0.3.0-rc.1`**：同步更新 `package.json`（`engines.dsh`）、`package-lock.json`、`lib/dsh-adapter.js`（`MIN_DSH_VERSION`，保留 `TESTED_DSH_BASELINE` 兼容诊断展示）、`mcp-server/sdk-runner.mjs`、徽标 `assets/badges/dsh.svg` 以及 `README.md` / `README.zh.md`；设置页选项文案保持精简、不写死版本门槛。
+- 更新 `TODO.md`，同步无界面执行架构与自动化契约测试的完成状态。
+
+### 修复
+- **修复无界面跨项目切换工作区归属串目录问题**：将规范化后的目标目录纳入无界面 SDK 运行时复用键，跨项目派单时自动重建 SDK 进程以对齐 `SessionHeader.cwd`；桌面端上线交接改用官方工作区实体 `workspace.attachSession(sessionId)` 并在此前未归位时自动重试，避免会话落入「未分组」。
+- **修复无界面 `dsh_status(waitMs)` 长轮询窗口到期误报 `TIMEOUT`**：对齐桌面实时桥契约，单次长轮询窗口到期但任务仍在执行时返回 `STATUS: RUNNING` 而非 `TIMEOUT`。
+- **修复无界面模式应急兜底重试前未重置活跃状态**：触发同会话兜底切换重试前同步重置 `lastActivityAt`、`stalled` 与流式活跃标记，避免沿用首轮卡死状态。
+
 ## [1.0.13] - 2026-12-24
 
 ### 修复

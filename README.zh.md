@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://nodejs.org/"><img src="assets/badges/node.svg" height="20" alt="Node.js >= 22" /></a>
-  <img src="assets/badges/dsh.svg" height="20" alt="DSH >= 0.2.2-rc.2" />
+  <img src="assets/badges/dsh.svg" height="20" alt="DSH >= 0.3.0-rc.1" />
   <img src="assets/badges/mcp.svg" height="20" alt="MCP stdio" />
   <a href="LICENSE"><img src="assets/badges/license.svg" height="20" alt="License: MIT" /></a>
 </p>
@@ -33,13 +33,11 @@
 
 ## 快速上手
 
-最低支持 DSH `0.2.2-rc.2`，不设版本上限。插件按宿主提供的接口选择适配方式。下表记录已核对的历史版本，`dsh_status` 显示的实机基线仅供诊断。后续版本若变更接口，仍可能需要更新插件。
+最低支持 DSH `0.3.0-rc.1`，不设版本上限。插件按宿主提供的接口选择适配方式。下表记录已核对的历史版本，`dsh_status` 显示的实机基线仅供诊断。后续版本若变更接口，仍可能需要更新插件。
 
 | DSH 版本 | 设置页鉴权 | 模型目录 | 工作区目录 |
 | --- | --- | --- | --- |
-| `0.2.2-rc.2` 至 `rc.5` | `connection.requestRejection` | `sessionController.modelCatalog` | `workspace.path` |
-| `0.2.3-alpha.1` 至 `alpha.3` | 宿主认证并校验所有者身份 | `sessionController.modelCatalog` | `workspace.path` |
-| `0.2.3-alpha.4`、`0.3.0-alpha.1`、`0.3.0-rc.1` 至 `rc.5` | 宿主认证并校验所有者身份 | `modelController.catalog` | `workspace.path` |
+| `0.3.0-rc.1` 至 `rc.5` | 宿主认证并校验所有者身份 | `modelController.catalog` | `workspace.path` |
 | `0.4.0-alpha.1` | 宿主认证并校验所有者身份 | `modelController.catalog` | `workspaceRegistry.environments`（旧版自动回退 `workspace.path`） |
 
 ### 1. 安装插件到 DeepSeek Harness
@@ -339,7 +337,7 @@ node "<path-to-package>/mcp-server/wait.mjs" "<sessionId>" [maxMinutes]
 | 报错「无法连接到本机 DSH 桌面端实时桥 (`127.0.0.1:24810`)」 | 确认 DSH 桌面端已启动且已启用 `dsh-live-orchestrator` 插件，再用 `dsh_status` 验活。 |
 | 点击「一键接入」后编排端仍看不到 `dsh-executor` 工具 | 重启对应的 Antigravity / Codex 客户端并**新开一个会话**即可加载新 MCP 与技能。 |
 | DSH 设置页看不到「协同编排」 | 确认安装插件后已重启一次 DSH 桌面端。 |
-| 「协同编排」打开后一直加载，或模型目录提示 `modelCatalog is not a function` | 更新插件至 1.0.6 并重启 DSH。插件保留 0.2.2 的鉴权和目录接口，同时支持 0.2.3 起的宿主鉴权与 0.2.3-alpha.4 起的新模型目录。若提示无权访问，请用宿主所有者身份打开设置。 |
+| 「协同编排」打开后一直加载，或模型目录提示 `modelCatalog is not a function` | 请确认 DSH 版本 `>= 0.3.0-rc.1`、更新插件并重启 DSH。若提示无权访问，请用宿主所有者身份打开设置。 |
 | 会话进入 DSH「未分组」 | 确认传入的 `cwd` 已在 DSH 添加工作区，或在设置页开启「自动创建工作区」。 |
 | 长任务提示宿主超时 | 在设置页调大同步等待上限后重新点一次「一键接入」同步超时配置，或改用 `wait: false` + `wait.mjs`。 |
 | 命令行手动验证 MCP Server | 执行 `echo '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' \| node <path-to-package>/mcp-server/server.mjs`。 |

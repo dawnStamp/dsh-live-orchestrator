@@ -1,5 +1,5 @@
 /**
- * dsh-executor 后台等待脚本（v1.0.13，零外部依赖，纯 Node.js ESM）
+ * dsh-executor 后台等待脚本（v1.1.0，零外部依赖，纯 Node.js ESM）
  *
  * 以本地长轮询等待 DSH 报告。Antigravity 可使用后台通知，Codex 可用 --codex 独立等待并通知原线程。
  *
@@ -11,11 +11,12 @@ import {
   formatRunReport,
   isConnectionRefusedError,
   readBridgeToken,
+  readHeadlessRuntimeBridgeUrl,
   readRuntimeBridgeUrl,
   resolveBridgeBaseUrl,
 } from './shared.mjs';
 
-const WAIT_SCRIPT_VERSION = '1.0.13';
+const WAIT_SCRIPT_VERSION = '1.1.0';
 
 /** 单次长轮询窗口（毫秒）：30s 既低频又能在 DSH 结束或弹窗唤醒瞬间立刻返回 */
 const POLL_WAIT_MS = 30_000;
@@ -85,6 +86,7 @@ async function pollWithUrl(baseUrl, afterInputId) {
     if (!resp.ok) {
       const httpErr = new Error(data?.error || `HTTP ${resp.status}`);
       httpErr.isHttpError = true;
+      httpErr.status = resp.status;
       throw httpErr;
     }
     return data;
@@ -95,14 +97,37 @@ async function pollWithUrl(baseUrl, afterInputId) {
 
 async function pollOnce(afterInputId) {
   const primaryUrl = resolveBridgeBaseUrl();
+  const tryHeadlessFallback = async (origErr) => {
+    const headlessUrl = readHeadlessRuntimeBridgeUrl();
+    if (headlessUrl && headlessUrl !== primaryUrl) {
+      return await pollWithUrl(headlessUrl, afterInputId);
+    }
+    throw origErr;
+  };
+
   try {
     return await pollWithUrl(primaryUrl, afterInputId);
   } catch (err) {
     if (!err?.isHttpError && isConnectionRefusedError(err)) {
       const discovered = readRuntimeBridgeUrl();
       if (discovered && discovered !== primaryUrl) {
-        return await pollWithUrl(discovered, afterInputId);
+        try {
+          return await pollWithUrl(discovered, afterInputId);
+        } catch (retryErr) {
+          if (!retryErr?.isHttpError && isConnectionRefusedError(retryErr)) {
+            return await tryHeadlessFallback(retryErr);
+          }
+          if (retryErr?.isHttpError && retryErr.status === 404) {
+            return await tryHeadlessFallback(retryErr);
+          }
+          throw retryErr;
+        }
       }
+      return await tryHeadlessFallback(err);
+    }
+    // 任务在无界面 SDK 执行期间若用户顺手打开了桌面端，桌面端查不到该内存态会话时自动回退无界面端点
+    if (err?.isHttpError && err.status === 404) {
+      return await tryHeadlessFallback(err);
     }
     throw err;
   }

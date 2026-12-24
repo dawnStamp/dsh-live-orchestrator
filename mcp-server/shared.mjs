@@ -24,6 +24,10 @@ export const TOKEN_FILE_PATH = process.env.DSH_LIVE_BRIDGE_TOKEN_FILE || path.jo
 export const RUNTIME_FILE_PATH =
   process.env.DSH_LIVE_BRIDGE_RUNTIME_FILE || path.join(DSH_HOME_PATH, '.live-bridge-runtime.json');
 
+/** 无界面 SDK 只读状态微服务发现文件路径（独立于桌面端，绝不互相覆盖） */
+export const HEADLESS_RUNTIME_FILE_PATH =
+  process.env.DSH_LIVE_BRIDGE_HEADLESS_RUNTIME_FILE || path.join(DSH_HOME_PATH, '.live-bridge-headless-runtime.json');
+
 /** 动态读取本机鉴权令牌（每次请求现读，避免 DSH 重启生成新令牌后需重启编排端） */
 export function readBridgeToken() {
   try {
@@ -37,13 +41,20 @@ export function readBridgeToken() {
   return '';
 }
 
-/** 读取本机运行时发现文件里的 loopback 地址，非法或非本机地址一律忽略 */
-export function readRuntimeBridgeUrl() {
+/** 解析单个运行时发现文件中的本机 loopback 地址，非法或非本机地址一律忽略 */
+function readLoopbackUrlFromFile(filePath, { requireAlivePid = false } = {}) {
   try {
-    if (!fs.existsSync(RUNTIME_FILE_PATH)) return '';
-    const raw = fs.readFileSync(RUNTIME_FILE_PATH, 'utf8').replace(/^\uFEFF/u, '').trim();
+    if (!fs.existsSync(filePath)) return '';
+    const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/u, '').trim();
     if (!raw) return '';
     const data = JSON.parse(raw);
+    if (requireAlivePid && Number.isInteger(data?.pid) && data.pid > 0) {
+      try {
+        process.kill(data.pid, 0);
+      } catch (err) {
+        if (err?.code !== 'EPERM') return '';
+      }
+    }
     const portNum = Number(data?.port);
     if (Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535) {
       return `http://127.0.0.1:${portNum}`;
@@ -61,6 +72,16 @@ export function readRuntimeBridgeUrl() {
     // 忽略读取或解析异常
   }
   return '';
+}
+
+/** 读取本机运行时发现文件里的 loopback 地址，非法或非本机地址一律忽略 */
+export function readRuntimeBridgeUrl() {
+  return readLoopbackUrlFromFile(RUNTIME_FILE_PATH);
+}
+
+/** 读取本机无界面 SDK 状态端点地址（自动跳过已退出进程的残留文件） */
+export function readHeadlessRuntimeBridgeUrl() {
+  return readLoopbackUrlFromFile(HEADLESS_RUNTIME_FILE_PATH, { requireAlivePid: true });
 }
 
 /** 解析当前请求使用的桥接基地址：显式环境变量 > 运行时发现文件 > 默认 24810 */
@@ -135,8 +156,10 @@ export function formatRunReport(res, { waitScriptPath = '', fallbackSessionId = 
     turnChangesClassified && Array.isArray(turnChanges.files) ? turnChanges.files : [];
   const revertedFiles = turnChangeFiles.filter((file) => file?.category === 'reverted');
 
+  const isHeadless = res.executionBackend === 'sdk-preset';
   const lines = [
     `STATUS: ${res.status}`,
+    ...(isHeadless ? ['EXECUTION_BACKEND: sdk-preset（无界面模式）'] : []),
     `SESSION_ID: ${res.sessionId || fallbackSessionId}`,
     ...(res.sessionSource === 'restored-offline' ? ['SESSION_SOURCE: restored-offline（已从本地历史会话只读恢复）'] : []),
     ...(res.taskId ? [`TASK_ID: ${res.taskId}`] : []),
@@ -188,9 +211,14 @@ export function formatRunReport(res, { waitScriptPath = '', fallbackSessionId = 
     lines.push(`PENDING_INPUTS: ${inputText}`);
     if (res.inputId) lines.push(`INPUT_ID: ${res.inputId}`);
     if (res.questionRequest) {
-      const { requestId, questions, expiresAt } = res.questionRequest;
-      lines.push('CAN_ANSWER: true', `REQUEST_ID: ${requestId}`, `DESKTOP_FALLBACK_AT: ${expiresAt}`,
-        `QUESTIONS: ${JSON.stringify(questions)}`);
+      const { requestId, questions, expiresAt, kind } = res.questionRequest;
+      lines.push(
+        'CAN_ANSWER: true',
+        ...(kind === 'approval' ? ['APPROVAL_REQUIRED: true'] : []),
+        `REQUEST_ID: ${requestId}`,
+        `DESKTOP_FALLBACK_AT: ${expiresAt}`,
+        `QUESTIONS: ${JSON.stringify(questions)}`,
+      );
     } else if (res.status === 'WAITING_INPUT' || res.status === 'STALLED') {
       lines.push('CAN_ANSWER: false');
     }
@@ -244,7 +272,9 @@ export function formatRunReport(res, { waitScriptPath = '', fallbackSessionId = 
     }
     lines.push(
       '',
-      '【下一步提示】任务已在 DSH 桌面端对应工作区实时启动并后台运行。Codex 可执行 node "<WAIT_SCRIPT>" "<SESSION_ID>" --codex 注册后台通知，收到 CODEX_WAIT: STARTED 或 ACTIVE 后结束本轮，通知到达后用 dsh_status 收取结果。其他宿主可用普通 wait.mjs 或 dsh_status 等待；如需中止请调用 dsh_cancel(sessionId)。',
+      isHeadless
+        ? '【下一步提示】任务已在无界面 SDK（sdk-preset）后台运行并开启本机状态端点。请直接通过后台命令运行 node "<WAIT_SCRIPT>" "<SESSION_ID>"（Codex 加 --codex）静默等待完成通知，等待期间主模型无需轮询 dsh_status；如需中止并释放单写者租约请调用 dsh_cancel(sessionId)。'
+        : '【下一步提示】任务已在 DSH 桌面端对应工作区实时启动并后台运行。Codex 可执行 node "<WAIT_SCRIPT>" "<SESSION_ID>" --codex 注册后台通知，收到 CODEX_WAIT: STARTED 或 ACTIVE 后结束本轮，通知到达后用 dsh_status 收取结果。其他宿主可用普通 wait.mjs 或 dsh_status 等待；如需中止请调用 dsh_cancel(sessionId)。',
     );
     return lines.join('\n');
   }
@@ -253,12 +283,13 @@ export function formatRunReport(res, { waitScriptPath = '', fallbackSessionId = 
     if (res.latestTextPreview) {
       lines.push('', '--- 等待确认前的最新输出预览 ---', res.latestTextPreview);
     }
-    lines.push(
-      '',
-      res.questionRequest
-        ? '【下一步提示】按原任务授权判断，能确定的普通问题直接用 dsh_answer 回答，需用户决定时在编排端询问。不要调用 dsh_resume。作答后继续等待原会话。'
-        : '【下一步提示】请提醒用户在 DSH 桌面处理，不要代批。继续监听原会话，避免重复通知同一交互。',
-    );
+    const waitingHint =
+      res.questionRequest?.kind === 'approval'
+        ? '【下一步提示】此为无界面权限审批请求，严禁主模型自行代批！请原样向用户说明工具名称与原因，获得用户明确指示后，调用 dsh_answer(sessionId, sourceConversationId, requestId, answers=[{id:"approval", selected:["允许本次（allowed-once）"|"拒绝（rejected）"|"取消（cancelled）"]}]) 回传决定，随后重跑 wait.mjs --after-input "<INPUT_ID>" 继续等待。'
+        : res.questionRequest
+          ? '【下一步提示】按原任务授权判断，能确定的普通问题直接用 dsh_answer 回答，需用户决定时在编排端询问。不要调用 dsh_resume。作答后继续等待原会话。'
+          : '【下一步提示】请提醒用户在 DSH 桌面处理，不要代批。继续监听原会话，避免重复通知同一交互。';
+    lines.push('', waitingHint);
     return lines.join('\n');
   }
 

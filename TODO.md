@@ -4,9 +4,8 @@
 
 ## 近期重点
 
-- [ ] **自动化契约测试（零依赖 `node --test`）**。优先覆盖 `session-manager`、`turn-executor`、`/health` 鉴权、报告基线审计与前端 `ModelPicker` 徽标解析等纯逻辑及 DSH 0.2.2 / 0.3.0+ 契约兼容并接入 CI。
 - [ ] **DSH 内部编排（DSH 调用 DSH）**。用户在 DSH 内启用技能后，由主会话的强力模型拆解任务，委派给 DSH 内的快速模型执行，再由主会话验收结果。重点设计父子会话关联、模型选择、同目录写锁防自死锁，以及递归派单熔断机制。
-- [ ] **无需打开 DSH 桌面端即可执行任务（待 DSH 0.3.0 稳定后验证）**。将官方 `sdk-preset` 的可行性验证提前，功能实现待验证后决定。桌面在线优先复用现有 Bridge，确认离线且用户已启用无界面模式时再按需启动 SDK。通信超时不自动跨执行端重发。保留按需静默启动桌面端的备选方案。
+- [x] **无需打开 DSH 桌面端即可执行任务（方案 A 已落地并完成流式保活/审批回传/零 Token 等待/工作区对齐）**。已完成 `sdk-preset` 实机可行性探测与无界面执行架构：新增 `lib/sdk-patch-projector.js`（白名单投影非 UI/非密钥渠道、预设与纯后端第三方插件）、`lib/sdk-stream-heartbeat-plugin.js`（轻量 stderr 流式保活心跳插件，绝不读取正文）、`lib/headless-handoff.js`（单写者租约与桌面官方 `workspace.attachSession` 安全交接队列）、`lib/headless-storage.js`（只读 `workspace.json` 解析与 Node 22 原生多帧 zstd 离线历史恢复）、`mcp-server/sdk-runner.mjs`（零依赖 JSON-RPC 2.0 `sdk-preset` 引擎，含按需 127.0.0.1 只读 `/status` 微端点供 `wait.mjs` 零 Token 等待、权限审批与原生提问经 `dsh_answer` 回传编排端、同会话应急兜底与空闲自动回收）、`mcp-server/bridge-router.mjs`（桌面在线优先、确认离线且启用策略再降级、通信超时绝不跨端重发、保留 `desktop-silent` 备选），以及设置页无界面策略配置与全链路契约测试。以下实机端到端验收项仍可在关闭桌面端后逐项复核：
 
 ## 官方 SDK 可行性与验收
 
@@ -34,6 +33,7 @@
 
 ## 已完成
 
+- [x] **自动化契约测试（零依赖 `node --test`）并接入 CI**。抽离前端 `ModelPicker` 纯解析逻辑至 `src/shared/model-picker-helpers.js`，新增 8 份零第三方依赖契约测试（`tests/*.test.mjs`，共 40 项，覆盖 `session-manager`、`turn-executor`、`/health` 与 `/capabilities` 鉴权及按需裁剪、报告落盘与 Git 基线审计、`ModelPicker` 徽标/过滤解析、DSH `0.2.2` / `0.2.3` / `0.3.0` / `0.4.0+` 宿主契约兼容、桌面配置安全投影与单写者交接，以及无界面路由、审批回传、流式保活与零 Token `wait.mjs` 等待全链路）；新增 `npm test`、Linux/Windows 双平台 `.github/workflows/ci.yml` 并在 `.github/workflows/release.yml` 打包前加入测试门禁。
 - [x] **提取共享任务服务并区分会话与任务，避免重复执行**。新增 `lib/task-service.js` 统一管理 `/run`、`/resume`、`/status`、`/cancel` 的参数解析、写锁、基线挂点、提示词组装、来源映射与报告参数；每轮任务生成独立 `taskId` 并维护内存任务注册表，支持按 `taskId` 查询、长轮询等待（`wait.mjs --task-id`）与精准取消；引入 `idempotencyKey`（含冲突 409 检测与 MCP 自动生成复用）防重试重复执行；兜底模型重试记入同任务 `attempts`；自动复用会话时核对 `sourceHost` 与 `cwdKey` 避免跨端串用，同时保持旧客户端兼容。
 - [x] **区分工作区已有修改与本轮变更**。新增 `lib/workspace-baseline.js`，写任务与只读任务派单前均采集 Git 脏文件基线（≤2MB 小文件 SHA1，超限或超数量退化为 size+mtime），收尾归类为 `added` / `modifiedAgain` / `reverted` / `stagingChanged`，基线未触碰文件仅输出数量；`reverted` 独立告警；同目录并发写任务标 `uncertain`，可解析结构化编辑路径时未命中文件标 `possible-external`；有基线时 `diffStat` 仅统计本轮变更文件。
 - [x] **读取指定会话全量上下文与离线会话状态**。`GET /status` 在内存未命中时通过 `dshAdapter.resolveAgent` 只读恢复离线历史会话并返回最后一轮状态（标注 `sessionSource: 'restored-offline'`，不再 404）；新增 `extractSessionHistory` 只读提取全部轮次的完整提问与回复（过滤 reasoning 与工具明细，兼容压缩事件），超长复用“超长回复自动存盘”落盘；新增 `includeSessionHistoryDefault`（默认开启）配置与 `dsh_status(sessionId, includeHistory)` 布尔参数，离线/非活跃查询默认附带 `sessionHistory`，运行中轮询或内存 tracker 查询默认不重复附带。

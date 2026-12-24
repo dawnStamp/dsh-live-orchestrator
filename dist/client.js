@@ -352,6 +352,54 @@ function IosSelect(props) {
 // src/client/ModelPicker.tsx
 var import_react2 = __toESM(require("react"), 1);
 var import_react_dom2 = require("react-dom");
+
+// src/shared/model-picker-helpers.js
+function effortOptionsOf(entry) {
+  return entry?.reasoning?.efforts ?? [];
+}
+function badgeTextOf(badge, localeOverride = void 0) {
+  if (typeof badge === "string") return badge.trim() || void 0;
+  if (!badge || typeof badge !== "object") return void 0;
+  const text = badge.text;
+  if (typeof text === "string") return text.trim() || void 0;
+  if (!text || typeof text !== "object") return void 0;
+  const rawLocale = typeof localeOverride === "string" ? localeOverride : typeof navigator !== "undefined" && typeof navigator.language === "string" ? navigator.language : "";
+  const locale = rawLocale.trim().toLowerCase();
+  for (const key of [locale, locale.split("-")[0], "zh", "en"]) {
+    if (!key) continue;
+    const value = text[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  for (const value of Object.values(text)) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return void 0;
+}
+function findModel(groupId, modelId, catalog) {
+  if (!groupId || !modelId || !catalog || !Array.isArray(catalog.groups)) return void 0;
+  return catalog.groups.find((group) => group.id === groupId)?.models.find((entry) => entry.id === modelId);
+}
+function effortLabel(entry, effortId) {
+  if (!effortId) return null;
+  const option = effortOptionsOf(entry).find((item) => item.id === effortId);
+  return option?.name || effortId;
+}
+function filterModelGroups(groups, query) {
+  const list = Array.isArray(groups) ? groups : [];
+  const keyword = typeof query === "string" ? query.trim().toLowerCase() : "";
+  if (!keyword) return list;
+  const matched = [];
+  for (const group of list) {
+    const groupHit = String(group?.name || "").toLowerCase().includes(keyword) || String(group?.id || "").toLowerCase().includes(keyword);
+    const models = groupHit ? group.models : (group.models || []).filter(
+      (entry) => String(entry?.name || "").toLowerCase().includes(keyword) || String(entry?.id || "").toLowerCase().includes(keyword)
+    );
+    if (models.length > 0) matched.push({ ...group, models });
+  }
+  return matched;
+}
+
+// src/client/ModelPicker.tsx
 var PANEL_MAX_HEIGHT = 360;
 var PANEL_MIN_HEIGHT = 160;
 var VIEWPORT_MARGIN2 = 8;
@@ -379,35 +427,6 @@ var INHERITED_VARS2 = [
   "--background-elevated"
 ];
 var FALLBACK_EFFORT_PREFERENCE = ["high", "medium", "low", "minimal", "off", "xhigh", "max"];
-function effortOptionsOf(entry) {
-  return entry?.reasoning?.efforts ?? [];
-}
-function badgeTextOf(badge) {
-  if (typeof badge === "string") return badge.trim() || void 0;
-  if (!badge || typeof badge !== "object") return void 0;
-  const text = badge.text;
-  if (typeof text === "string") return text.trim() || void 0;
-  if (!text || typeof text !== "object") return void 0;
-  const locale = typeof navigator !== "undefined" ? navigator.language.toLowerCase() : "";
-  for (const key of [locale, locale.split("-")[0], "zh", "en"]) {
-    if (!key) continue;
-    const value = text[key];
-    if (typeof value === "string" && value.trim()) return value.trim();
-  }
-  for (const value of Object.values(text)) {
-    if (typeof value === "string" && value.trim()) return value.trim();
-  }
-  return void 0;
-}
-function findModel(groupId, modelId, catalog) {
-  if (!groupId || !modelId || !catalog) return void 0;
-  return catalog.groups.find((group) => group.id === groupId)?.models.find((entry) => entry.id === modelId);
-}
-function effortLabel(entry, effortId) {
-  if (!effortId) return null;
-  const option = effortOptionsOf(entry).find((item) => item.id === effortId);
-  return option?.name || effortId;
-}
 function toReasoningEffort(value) {
   return value ? value : null;
 }
@@ -424,19 +443,7 @@ function ModelPicker(props) {
   const searchRef = (0, import_react2.useRef)(null);
   const groups = catalog?.groups ?? [];
   const currentModel = (0, import_react2.useMemo)(() => findModel(provider, model, catalog), [provider, model, catalog]);
-  const visibleGroups = (0, import_react2.useMemo)(() => {
-    const keyword = query.trim().toLowerCase();
-    if (!keyword) return groups;
-    const matched = [];
-    for (const group of groups) {
-      const groupHit = group.name.toLowerCase().includes(keyword) || group.id.toLowerCase().includes(keyword);
-      const models = groupHit ? group.models : group.models.filter(
-        (entry) => entry.name.toLowerCase().includes(keyword) || entry.id.toLowerCase().includes(keyword)
-      );
-      if (models.length > 0) matched.push({ ...group, models });
-    }
-    return matched;
-  }, [groups, query]);
+  const visibleGroups = (0, import_react2.useMemo)(() => filterModelGroups(groups, query), [groups, query]);
   const currentEfforts = (0, import_react2.useMemo)(() => effortOptionsOf(currentModel), [currentModel]);
   const staleProvider = Boolean(catalog) && Boolean(provider) && !groups.some((group) => group.id === provider);
   const staleModel = Boolean(catalog) && !staleProvider && Boolean(model) && !currentModel;
@@ -1092,7 +1099,9 @@ function toForm(config) {
     offloadHeadChars: String(config.offloadHeadChars),
     offloadTailChars: String(config.offloadTailChars),
     maxReportFiles: String(config.maxReportFiles),
-    maxConvMapEntries: String(config.maxConvMapEntries)
+    maxConvMapEntries: String(config.maxConvMapEntries),
+    headlessMode: config.headlessMode ?? "off",
+    headlessIdleMinutes: String(config.headlessIdleMinutes ?? 10)
   };
 }
 function fromForm(form, sticky) {
@@ -1128,7 +1137,9 @@ function fromForm(form, sticky) {
     fallbackProvider: form.fallbackProvider?.trim() ? form.fallbackProvider.trim() : null,
     fallbackModel: form.fallbackModel?.trim() ? form.fallbackModel.trim() : null,
     // 兜底推理强度：空串/未选即 null（仅当前模型不支持思考等级时允许）；不给任何隐式回填，避免保存出用户没选过的档位
-    fallbackReasoningEffort: form.fallbackReasoningEffort ? form.fallbackReasoningEffort : null
+    fallbackReasoningEffort: form.fallbackReasoningEffort ? form.fallbackReasoningEffort : null,
+    headlessMode: form.headlessMode || sticky.headlessMode || "off",
+    headlessIdleMinutes: num(form.headlessIdleMinutes, sticky.headlessIdleMinutes ?? 10)
   };
 }
 function formatBytes(bytes) {
@@ -1680,7 +1691,55 @@ function BridgeSettings() {
       onChange: (next) => update("autoCreateWorkspace", next),
       label: "\u81EA\u52A8\u521B\u5EFA\u5DE5\u4F5C\u533A"
     }
-  ))), /* @__PURE__ */ import_react3.default.createElement(Group, { title: "\u8D85\u65F6\u4E0E\u62A5\u544A\u843D\u76D8" }, /* @__PURE__ */ import_react3.default.createElement(
+  ))), /* @__PURE__ */ import_react3.default.createElement(Group, { title: "\u65E0\u754C\u9762\u6267\u884C\uFF08\u684C\u9762\u79BB\u7EBF\u515C\u5E95\uFF09" }, /* @__PURE__ */ import_react3.default.createElement(
+    Cell,
+    {
+      title: "\u684C\u9762\u79BB\u7EBF\u6267\u884C\u7B56\u7565",
+      note: "\u684C\u9762\u7AEF\u5728\u7EBF\u59CB\u7EC8\u4F18\u5148\u590D\u7528\u5B9E\u65F6\u6865\uFF1B\u4EC5\u786E\u8BA4\u684C\u9762\u79BB\u7EBF\u65F6\u6309\u6B64\u7B56\u7565\u6267\u884C\uFF0C\u901A\u4FE1\u8D85\u65F6\u7EDD\u4E0D\u8DE8\u7AEF\u91CD\u53D1"
+    },
+    /* @__PURE__ */ import_react3.default.createElement(
+      IosSelect,
+      {
+        ariaLabel: "\u684C\u9762\u79BB\u7EBF\u6267\u884C\u7B56\u7565",
+        value: form.headlessMode,
+        options: [
+          {
+            value: "off",
+            label: "\u5173\u95ED\uFF08\u4EC5\u684C\u9762\u5728\u7EBF\u6267\u884C\uFF09",
+            hint: "\u684C\u9762\u672A\u542F\u52A8\u65F6\u76F4\u63A5\u62A5\u9519\u63D0\u9192\uFF0C\u4E0D\u81EA\u52A8\u62C9\u8D77\u540E\u53F0\u8FDB\u7A0B"
+          },
+          {
+            value: "sdk-preset",
+            label: "\u5B98\u65B9 SDK \u65E0\u754C\u9762\u6A21\u5F0F\uFF08sdk-preset\uFF09",
+            hint: "\u6309\u9700\u62C9\u8D77\u65E0\u754C\u9762 SDK \u8FDB\u7A0B\u6267\u884C\uFF0C\u590D\u7528\u51ED\u636E\u5F15\u7528\u4E14\u4E0D\u6539\u5168\u5C40\u914D\u7F6E"
+          },
+          {
+            value: "desktop-silent",
+            label: "\u9759\u9ED8\u542F\u52A8\u684C\u9762\u7AEF\uFF08\u5907\u9009\uFF09",
+            hint: "\u79BB\u7EBF\u65F6\u5C1D\u8BD5 --hidden \u540E\u53F0\u542F\u52A8 DSH \u684C\u9762\u7AEF\u5E76\u7B49\u5F85\u5B9E\u65F6\u6865\u5C31\u7EEA"
+          }
+        ],
+        onChange: (next) => update("headlessMode", next)
+      }
+    )
+  ), form.headlessMode === "sdk-preset" && /* @__PURE__ */ import_react3.default.createElement(
+    Cell,
+    {
+      title: "SDK \u7A7A\u95F2\u81EA\u52A8\u56DE\u6536",
+      note: "\u5168\u90E8\u65E0\u754C\u9762\u4EFB\u52A1\u6536\u5C3E\u4E14\u7A7A\u95F2\u8D85\u8FC7\u8BE5\u65F6\u957F\u540E\u81EA\u52A8 shutdown \u91CA\u653E\u5185\u5B58\u4E0E\u4F1A\u8BDD\u9501"
+    },
+    /* @__PURE__ */ import_react3.default.createElement(
+      NumField,
+      {
+        value: form.headlessIdleMinutes,
+        unit: "\u5206\u949F",
+        min: 1,
+        max: 120,
+        ariaLabel: "SDK \u7A7A\u95F2\u81EA\u52A8\u56DE\u6536\u5206\u949F\u6570",
+        onChange: (next) => update("headlessIdleMinutes", next)
+      }
+    )
+  )), /* @__PURE__ */ import_react3.default.createElement(Group, { title: "\u8D85\u65F6\u4E0E\u62A5\u544A\u843D\u76D8" }, /* @__PURE__ */ import_react3.default.createElement(
     DurationSliderCell,
     {
       title: "\u540C\u6B65\u7B49\u5F85\u4E0A\u9650",
