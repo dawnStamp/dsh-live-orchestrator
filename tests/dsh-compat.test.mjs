@@ -155,6 +155,8 @@ test('DSH 0.2.2~0.3.x (ws.path) 与 0.4.0-alpha.1+ (workspaceRegistry.environmen
   assert.deepEqual(oldSummary, { id: 'ws-old', title: 'Old', path: dirLegacy });
   const matchedOld = await adapterMod.resolveWorkspaceForCwd(ctxLegacy, dirLegacy);
   assert.equal(matchedOld?.id, 'ws-old');
+  assert.equal(matchedOld?.isExtraDirectory, false);
+  assert.equal(matchedOld?.matchedPath, dirLegacy);
 
   // 0.4.0-alpha.1+ 宿主：移除 ws.path，改走 workspaceRegistry.environments
   const ctxV04 = {
@@ -186,8 +188,259 @@ test('DSH 0.2.2~0.3.x (ws.path) 与 0.4.0-alpha.1+ (workspaceRegistry.environmen
   assert.deepEqual(v04Summary.paths, [dirMain, dirExtra]);
 
   // 主目录与附加目录均可精准路由到工作区
-  assert.equal((await adapterMod.resolveWorkspaceForCwd(ctxV04, dirMain))?.id, 'ws-v04');
-  assert.equal((await adapterMod.resolveWorkspaceForCwd(ctxV04, dirExtra))?.id, 'ws-v04');
+  const matchedMain = await adapterMod.resolveWorkspaceForCwd(ctxV04, dirMain);
+  assert.equal(matchedMain?.id, 'ws-v04');
+  assert.equal(matchedMain?.isExtraDirectory, false);
+  assert.equal(matchedMain?.matchedPath, dirMain);
+  assert.equal(matchedMain?.path, dirMain);
+
+  const matchedExtra = await adapterMod.resolveWorkspaceForCwd(ctxV04, dirExtra);
+  assert.equal(matchedExtra?.id, 'ws-v04');
+  assert.equal(matchedExtra?.isExtraDirectory, true);
+  assert.equal(matchedExtra?.matchedPath, dirExtra);
+  assert.equal(matchedExtra?.path, dirMain);
+  assert.deepEqual(matchedExtra?.paths, [dirMain, dirExtra]);
+});
+
+test('DSH 0.4.0+ 附加目录 attachSessionToWorkspace 安全封装', async () => {
+  const attached = [];
+  const ctx = {
+    workspaceRegistry: {
+      get: (id) =>
+        id === 'ws-attach'
+          ? {
+              attachSession: async (sessionId) => {
+                attached.push(sessionId);
+              },
+            }
+          : undefined,
+    },
+  };
+  assert.deepEqual(await adapterMod.attachSessionToWorkspace(ctx, 'ws-attach', 'sess-1'), { ok: true });
+  assert.deepEqual(attached, ['sess-1']);
+
+  const owned = await adapterMod.attachSessionToWorkspace(
+    {
+      workspaceRegistry: {
+        get: () => ({
+          attachSession: async () => {
+            const err = new Error('session already accounted by another workspace');
+            err.code = 'WORKSPACE_SESSION_OWNED';
+            throw err;
+          },
+        }),
+      },
+    },
+    'ws-attach',
+    'sess-2',
+  );
+  assert.equal(owned.ok, false);
+  assert.equal(owned.code, 'WORKSPACE_SESSION_OWNED');
+  assert.match(owned.reason, /其他 DSH 工作区/);
+
+  const unsupported = await adapterMod.attachSessionToWorkspace(
+    { workspaceRegistry: { get: () => ({}) } },
+    'ws-attach',
+    'sess-3',
+  );
+  assert.equal(unsupported.ok, false);
+  assert.equal(unsupported.code, 'WORKSPACE_ATTACH_UNSUPPORTED');
+
+  const missing = await adapterMod.attachSessionToWorkspace(
+    { workspaceRegistry: { get: () => undefined } },
+    'ws-missing',
+    'sess-4',
+  );
+  assert.equal(missing.ok, false);
+  assert.equal(missing.code, 'WORKSPACE_NOT_FOUND');
+
+  const adapter = adapterMod.createDshAdapter({ get: () => null });
+  assert.equal(typeof adapter.attachSessionToWorkspace, 'function');
+});
+
+test('turn/end 异常原因提供中文说明且不误报无正文摘要', () => {
+  assert.match(adapterMod.describeTurnEndReason({ kind: 'blocked' }), /阻塞/);
+  assert.match(adapterMod.describeTurnEndReason({ kind: 'interrupted' }), /中断/);
+  assert.match(adapterMod.describeTurnEndReason({ kind: 'forked' }), /分叉/);
+  assert.match(adapterMod.describeTurnEndReason({ kind: 'max-tokens' }), /上限/);
+  assert.match(adapterMod.describeTurnEndReason({ kind: 'aborted', reason: { kind: 'user' } }), /用户取消/);
+
+  const result = adapterMod.extractTurnResult(
+    { events: [{ seq: 1, type: 'turn/end', data: { reason: { kind: 'blocked' } } }] },
+    0,
+    null,
+    true,
+  );
+  assert.equal(result.endReason?.kind, 'blocked');
+  assert.equal(result.extractWarning, null);
+});
+
+test('task-service 附加目录派单保留真实 cwd 并在创建后归入工作区', async () => {
+  const { createTaskService } = await import('../lib/task-service.js');
+  const { DEFAULT_CONFIG } = await import('../lib/config-store.js');
+  const mainDir = path.join(tmpDshHome, 'dispatch-main');
+  const extraDir = path.join(tmpDshHome, 'dispatch-extra');
+  fs.mkdirSync(extraDir, { recursive: true });
+
+  const createdArgs = [];
+  const attached = [];
+  const session = {
+    seq: 0,
+    header: { cwd: extraDir },
+    events: [],
+    snapshotEvents: () => [],
+  };
+  const agent = {
+    id: 'sess-extra',
+    status: 'idle',
+    session,
+    model: {
+      current: () => ({ provider: 'provider-a', model: 'model-a' }),
+      select: () => {},
+    },
+    whenIdle: async () => {},
+  };
+  const dshAdapter = {
+    getVersionStatus: () => ({
+      dshVersion: '0.4.1-alpha.1',
+      minVersion: '0.3.0-rc.1',
+      testedMaxVersion: '0.2.2-rc.5',
+      versionNotice: null,
+    }),
+    resolveWorkspaceForCwd: async () => ({
+      id: 'ws-extra',
+      title: 'Extra',
+      path: mainDir,
+      paths: [mainDir, extraDir],
+      matchedPath: extraDir,
+      isExtraDirectory: true,
+    }),
+    createSession: async (args) => {
+      createdArgs.push(args);
+      return { sessionId: 'sess-extra', agentPreset: 'standard' };
+    },
+    attachSessionToWorkspace: async (workspaceId, sessionId) => {
+      attached.push({ workspaceId, sessionId });
+      return { ok: true };
+    },
+    resolveAgent: async () => ({ agent, error: null }),
+    renameSession: async () => ({}),
+    promptSession: async () => ({ accepted: true }),
+    readModelCatalog: async () => ({ groups: [] }),
+    readSessionTitle: () => ({ title: null, lastActiveAt: null }),
+  };
+
+  const trackers = new Map();
+  const service = createTaskService({
+    ctx: { agents: { list: () => [], get: () => null }, get: () => null },
+    dshAdapter,
+    getCfg: () => ({ ...DEFAULT_CONFIG }),
+    sessionTrackers: trackers,
+    pendingWriteCwds: new Map(),
+    applyModelOverride: async () => null,
+    captureWriteBaseline: async () => ({
+      cwd: extraDir,
+      available: false,
+      entries: null,
+      warning: null,
+      degradedFingerprintCount: 0,
+    }),
+  });
+
+  const result = await service.run({ task: '检查附加目录', cwd: extraDir, wait: false, accessMode: 'write' });
+  assert.equal(result.statusCode, 200);
+  assert.equal(createdArgs.length, 1);
+  assert.equal(createdArgs[0].cwd, extraDir);
+  assert.equal('workspaceId' in createdArgs[0], false);
+  assert.deepEqual(attached, [{ workspaceId: 'ws-extra', sessionId: 'sess-extra' }]);
+  assert.equal(result.payload.cwd, extraDir);
+  assert.equal(trackers.get('sess-extra')?.cwd, extraDir);
+});
+
+test('task-service 附加目录续聊保留真实 cwd 作为写锁与基线目录', async () => {
+  const { createTaskService } = await import('../lib/task-service.js');
+  const { DEFAULT_CONFIG } = await import('../lib/config-store.js');
+  const mainDir = path.join(tmpDshHome, 'resume-main');
+  const extraDir = path.join(tmpDshHome, 'resume-extra');
+  fs.mkdirSync(extraDir, { recursive: true });
+
+  const resolvedCwds = [];
+  const baselineCwds = [];
+  const session = {
+    id: 'sess-resume',
+    seq: 0,
+    header: { cwd: extraDir, agentPreset: 'standard' },
+    events: [],
+    snapshotEvents: () => [],
+  };
+  const agent = {
+    id: 'sess-resume',
+    status: 'idle',
+    session,
+    model: {
+      current: () => ({ provider: 'provider-a', model: 'model-a' }),
+      select: () => {},
+    },
+    whenIdle: async () => {},
+  };
+  const dshAdapter = {
+    getVersionStatus: () => ({
+      dshVersion: '0.4.1-alpha.1',
+      minVersion: '0.3.0-rc.1',
+      testedMaxVersion: '0.2.2-rc.5',
+      versionNotice: null,
+    }),
+    resolveWorkspaceForCwd: async (cwd) => {
+      resolvedCwds.push(cwd);
+      return {
+        id: 'ws-resume-extra',
+        title: 'Extra',
+        path: mainDir,
+        paths: [mainDir, extraDir],
+        matchedPath: extraDir,
+        isExtraDirectory: true,
+      };
+    },
+    resolveAgent: async () => ({ agent, error: null }),
+    promptSession: async () => ({
+      accepted: true,
+    }),
+    readModelCatalog: async () => ({ groups: [] }),
+    readSessionTitle: () => ({ title: null, lastActiveAt: null }),
+    renameSession: async () => ({}),
+  };
+
+  const trackers = new Map();
+  const service = createTaskService({
+    ctx: { agents: { list: () => [], get: () => null }, get: () => null },
+    dshAdapter,
+    getCfg: () => ({ ...DEFAULT_CONFIG }),
+    sessionTrackers: trackers,
+    pendingWriteCwds: new Map(),
+    applyModelOverride: async () => null,
+    captureWriteBaseline: async (cwd) => {
+      baselineCwds.push(cwd);
+      return {
+        cwd,
+        available: false,
+        entries: null,
+        warning: null,
+        degradedFingerprintCount: 0,
+      };
+    },
+  });
+
+  const result = await service.resume({
+    sessionId: 'sess-resume',
+    message: '继续附加目录任务',
+    wait: false,
+    accessMode: 'write',
+  });
+  assert.equal(result.statusCode, 200);
+  assert.deepEqual(resolvedCwds, [extraDir]);
+  assert.equal(result.payload.cwd, extraDir);
+  assert.equal(trackers.get('sess-resume')?.cwd, extraDir);
+  assert.deepEqual(baselineCwds, [extraDir]);
 });
 
 test('DSH 0.3.0+/0.4.0 mcpManager、CUA 归因防范、会话历史提取与五预设兜底契约', async () => {

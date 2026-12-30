@@ -36,7 +36,7 @@ import {
 } from './shared.mjs';
 
 const SERVER_NAME = 'dsh-executor';
-const SERVER_VERSION = '1.1.0';
+const SERVER_VERSION = '1.1.1';
 const WAIT_SCRIPT_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'wait.mjs');
 
 /** 桥接端热生效配置的本地回退路径（与 dsh-live-bridge 的 CONFIG_FILE_PATH 对齐） */

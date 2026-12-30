@@ -27,6 +27,15 @@ test('classifyModelFailure 严格区分可降级与不可降级错误', () => {
 
   // 不可降级错误（先判不可降级，防止误降）
   assert.deepEqual(te.classifyModelFailure({ code: 'ABORTED' }).fallbackable, false);
+  for (const kind of ['aborted', 'cancelled', 'blocked', 'interrupted', 'forked', 'max-tokens']) {
+    assert.equal(
+      te.classifyModelFailure({ kind, message: '429 Too Many Requests; network timeout' }).fallbackable,
+      false,
+      `${kind} 结束原因绝不触发应急兜底`,
+    );
+  }
+  assert.equal(te.classifyModelFailure({ code: 'BLOCKED', message: '429 rate limit' }).fallbackable, false);
+  assert.equal(te.classifyModelFailure({ code: 'MAX_TOKENS', message: 'timeout' }).fallbackable, false);
   assert.equal(te.classifyModelFailure({ code: 'CONTEXT_WINDOW_EXCEEDED' }).fallbackable, false);
   assert.equal(te.classifyModelFailure({ code: 'CONTENT_REFUSED' }).fallbackable, false);
   assert.equal(te.classifyModelFailure({ code: 'TOOL_ACTIVATION_FAILED' }).fallbackable, false);
@@ -42,8 +51,50 @@ test('detectResultStatus 准确识别完成、中止、错误与 NEED_INPUT', ()
   assert.equal(te.detectResultStatus('timeout', null, ''), 'TIMEOUT');
   assert.equal(te.detectResultStatus('idle', { kind: 'error' }, 'STATUS: NEED_INPUT'), 'ERROR');
   assert.equal(te.detectResultStatus('idle', { kind: 'cancelled' }, ''), 'CANCELLED');
+  assert.equal(te.detectResultStatus('idle', { kind: 'aborted', reason: { kind: 'user' } }, ''), 'CANCELLED');
+  assert.equal(te.detectResultStatus('idle', { kind: 'blocked' }, ''), 'ERROR');
+  assert.equal(te.detectResultStatus('idle', { kind: 'interrupted' }, ''), 'ERROR');
+  assert.equal(te.detectResultStatus('idle', { kind: 'forked' }, ''), 'ERROR');
+  assert.equal(te.detectResultStatus('idle', { kind: 'max-tokens' }, ''), 'ERROR');
+  assert.equal(te.detectResultStatus('idle', { kind: 'max_tokens' }, ''), 'ERROR');
   assert.equal(te.detectResultStatus('idle', { kind: 'completed' }, 'STATUS: NEED_INPUT\n请确认字段名'), 'NEED_INPUT');
   assert.equal(te.detectResultStatus('idle', { kind: 'completed' }, '已完成全部改动'), 'DONE');
+});
+
+test('cancelTrackedTask 在调用 cancelSession 前标记取消，取消失败时恢复标记', async () => {
+  const trackers = new Map();
+  const tracker = { state: 'IDLE', cancelRequested: false, question: null };
+  trackers.set('s-cancel', tracker);
+  let observed = null;
+  const result = await te.cancelTrackedTask(
+    {
+      cancelSession: (sid) => {
+        observed = { sid, cancelRequested: tracker.cancelRequested };
+        return { ok: true };
+      },
+    },
+    trackers,
+    's-cancel',
+  );
+  assert.equal(observed.sid, 's-cancel');
+  assert.equal(observed.cancelRequested, true);
+  assert.equal(result.ok, true);
+
+  tracker.cancelRequested = false;
+  await assert.rejects(
+    () =>
+      te.cancelTrackedTask(
+        {
+          cancelSession: () => {
+            throw new Error('boom');
+          },
+        },
+        trackers,
+        's-cancel',
+      ),
+    /取消会话 s-cancel 失败/,
+  );
+  assert.equal(tracker.cancelRequested, false);
 });
 
 test('auditDefaultModelSelection 与 auditFallbackModelSelection 检查失效渠道/模型/档位', () => {

@@ -2,6 +2,13 @@
 
 本文档记录 `dsh-live-orchestrator` 每个版本的可见变更。版本号遵循语义化版本规范（Semantic Versioning）。
 
+## [1.1.1] - 2026-12-30
+
+### 修复
+- **修复 DSH 0.4.0+ 多目录工作区附加目录派单/续聊错落到主目录**：`resolveWorkspaceForCwd` 新增 `matchedPath` 与 `isExtraDirectory`；附加目录命中时以真实目录创建并执行会话，创建后通过 `attachSessionToWorkspace` 安全归入工作区，失败写入清晰中文告警而不中断主流程；主目录命中与 DSH `0.3.0+` 行为保持兼容。
+- **修复 `turn/end` 取消/阻塞/中断状态误判为 DONE**：`aborted` 与旧值 `cancelled` 映射为 `CANCELLED`；`blocked` / `interrupted` / `forked` / `max-tokens` 映射为 `ERROR` 并附带明确中文结束原因告警；同步修正“无正文摘要”告警、子代理树等待提前退出、取消竞态与应急兜底重试门禁，确保异常结束不会误触发降级重试。
+- 补充对应契约测试；最低支持 DSH `0.3.0-rc.1` 与诊断基线 `0.2.2-rc.5` 保持不变。
+
 ## [1.1.0] - 2026-12-24
 
 ### 新增

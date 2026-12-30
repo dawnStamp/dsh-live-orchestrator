@@ -26,6 +26,7 @@ import {
 } from '../lib/config-store.js';
 import {
   compareSemver,
+  describeTurnEndReason,
   extractTurnResult,
   MIN_DSH_VERSION,
   parseMcpServersFromPatchYaml,
@@ -1381,7 +1382,13 @@ export function createSdkHeadlessRunner({
       // 同会话应急兜底（最多重试 1 次，绝不新建会话）
       let fallbackRecord = null;
       const fb = normalizeFallbackConfig(cfg);
-      if (status === 'ERROR' && fb.enabled) {
+      const endReasonKind =
+        extracted.endReason && typeof extracted.endReason.kind === 'string'
+          ? extracted.endReason.kind.trim().toLowerCase().replace(/_/gu, '-')
+          : '';
+      // 仅真实 error 或无 endReason 的传输失败允许降级；取消/阻塞/中断/分叉/达到上限绝不重试
+      const fallbackEligible = extracted.endReason ? endReasonKind === 'error' : Boolean(attemptError);
+      if (status === 'ERROR' && fb.enabled && fallbackEligible) {
         const failure = readEndReasonFailure(extracted.endReason) ?? attemptError ?? extracted.summary;
         const classification = classifyModelFailure(failure);
         if (classification.fallbackable && !(fb.provider === provider && fb.model === model)) {
@@ -1500,10 +1507,13 @@ export function createSdkHeadlessRunner({
         );
       }
 
+      const endReasonDescription = describeTurnEndReason(extracted.endReason);
+
       const warnings = [
         ...tracker.extraWarnings,
         ...tracker.approvalRejections,
         extracted.extractWarning,
+        endReasonDescription,
         offload.offloadWarning,
       ].filter(Boolean);
 
@@ -1511,7 +1521,7 @@ export function createSdkHeadlessRunner({
         status === 'ERROR'
           ? attemptError instanceof Error
             ? attemptError.message
-            : readEndReasonFailure(extracted.endReason)?.message || '无界面 SDK 执行失败'
+            : readEndReasonFailure(extracted.endReason)?.message || endReasonDescription || '无界面 SDK 执行失败'
           : undefined;
 
       tracker.finalPayload = {
